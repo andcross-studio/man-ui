@@ -1,5 +1,7 @@
 # Man UI
 
+![Man UI: how a list behaves, written in the Blood programming language. Ten thousand rows, one swiped away, and only a window of them is held.](art/man-ui.png)
+
 Lists, motion and stops for a screen reader. Written in [Blood](https://blood-lang.org), for apps written in Blood. (Nothing to do with the React library called man-ui.) It decides how things behave under a finger, a wheel, keys or a screen
 reader. **It doesn't draw yet:** you draw the rows, wherever and in whatever colours you like, from the numbers it gives.
 
