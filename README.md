@@ -92,8 +92,8 @@ if l.up(x, y, t, false) == .Tap { open(l.opening) }
 - **A heading is held only while its own row is in the list's window.** In a group longer than that, it's gone from the top until you scroll back to it.
 - Rows close up at once when one is removed; they don't slide.
 - The scroll bar can't be dragged. Rows aren't mirrored for right-to-left languages.
-- A throw has no top speed. In tests in simulated time no row in view was missing at up to 11,800 points a second with answers ten frames late, nor at 5,900 with rows changing four times a second. How late
-  answers come in a real app, with a drive at work, isn't measured.
+- A throw has no top speed. In a test in simulated time (`list_tests.blood`), ten thousand rows are flicked again and again by a finger that moves 50 points a frame, caught and thrown back, with the rows coming up to ten frames late, and none in
+  view is ever blank. Rows changing during a throw aren't tested here. How late answers come in a real app, with a drive at work, isn't measured.
 
 ## Licence
 
