@@ -1,0 +1,101 @@
+/// The one notice at the foot of the screen: what was just done, with a way to undo it, or a trouble that lasts. One at a time: the newest is
+/// what shows, and a trouble shows again once a passing notice has gone.
+///
+/// The words are the app's. It knows a notice by a number of its own, which is what comes back when its button is chosen.
+namespace man
+
+/// How long a passing notice stays, in seconds, and how long with a screen reader on: it has to be heard, and its button reached.
+const STAYS: f64 = 8.0
+const STAYS_HEARD: f64 = 15.0
+/// It stays at least this much longer after a finger or a pointer leaves it.
+const LINGERS: f64 = 3.0
+
+/// Which part of it a finger is on.
+@derive(Copy, Eq)
+pub enum Part { Words, Button }
+
+@derive(Copy)
+pub struct Notice {
+    /// The passing one, and when it goes. It keeps its number as it goes, for whoever draws it.
+    passing: Option<u64> = Option.None
+    ends: f64 = 0.0
+    /// The trouble that lasts, for as long as the app says so.
+    lasting: Option<u64> = Option.None
+    /// What is drawn, and how much of it shows, 0 to 1.
+    drawn: u64 = 0
+    show: Spring
+    /// The notice a finger landed on, and where on it; or a pointer rests on it.
+    held: Option<(u64, Part)> = Option.None
+    over: bool = false
+    /// Whether a screen reader is on.
+    heard: bool = false
+}
+
+pub fn Notice.new() -> Notice { Notice { show: Spring { duration: 0.3, ..Spring.still(0.0) } } }
+
+/// Which one shows, or is to: until it has gone, a finger or a screen reader can have its button.
+pub fn Notice.up(n: Notice) -> Option<u64> { if n.passing is .Some(id) { .Some(id) } else { n.lasting } }
+
+/// Something was done. It takes the place of any passing notice before it, whose undoing is then past.
+pub fn Notice.tell(mut n: Notice, id: u64, t: f64) {
+    n.passing = .Some(id)
+    n.ends = t + if n.heard { STAYS_HEARD } else { STAYS }
+    n.turn(t)
+}
+
+/// The trouble there is, or none: said in every frame, and the same again is nothing.
+pub fn Notice.last(mut n: Notice, id: Option<u64>, t: f64) {
+    if n.lasting == id { return }
+    n.lasting = id
+    n.turn(t)
+}
+
+/// Takes a passing notice away: its button was chosen, or what it would undo can't be any more.
+pub fn Notice.done(mut n: Notice, id: u64, t: f64) {
+    if n.passing == .Some(id) {
+        n.passing = .None
+        n.turn(t)
+    }
+}
+
+fn Notice.turn(mut n: Notice, t: f64) {
+    if n.up() is .Some(id) { n.drawn = id }
+    n.show.turn(if n.up() is .Some(_) { 1.0 } else { 0.0 }, t)
+}
+
+/// Lets a passing notice go when its time is up, but not from under a finger or a pointer. Call it in every frame.
+pub fn Notice.step(mut n: Notice, t: f64) {
+    if n.held is .Some(_) || n.over { n.ends = std.f64.max(n.ends, t + LINGERS) }
+    if n.passing is .Some(id) && t >= n.ends { n.done(id, t) }
+}
+
+/// How much of it shows at `t`, 0 to 1.
+pub fn Notice.shown(n: Notice, t: f64) -> f64 { if n.show.done(t) { n.show.to } else { clamp(n.show.at(t).x, 0.0, 1.0) } }
+
+/// When the next frame is needed: now, while it moves; when a passing one goes; or never. So the app sleeps while a notice stands.
+pub fn Notice.wakes(n: Notice, t: f64) -> Option<f64> {
+    if !n.show.done(t) { return .Some(t) }
+    if n.passing is .Some(_) { .Some(std.f64.max(t, n.ends)) } else { .None }
+}
+
+/// A finger lands: `on` is the part of the notice under it, if any.
+pub fn Notice.down(mut n: Notice, on: Option<Part>) {
+    n.held = .None
+    if n.up() is .Some(id) { if on is .Some(part) { n.held = .Some((id, part)) } }
+}
+
+/// It lifts, over `on`, or, `lost`, was taken away. Gives the number of the notice whose button was chosen: the one the finger landed on, and none
+/// if another has come in its place.
+pub fn Notice.lift(mut n: Notice, on: Option<Part>, lost: bool, t: f64) -> Option<u64> {
+    let was = n.held
+    n.held = .None
+    if was is .Some(h) { if !lost && h.1 == .Button && on == .Some(.Button) { return n.choose(h.0, t) } }
+    .None
+}
+
+/// Its button is chosen: by a finger, a key or a screen reader's action. A passing notice then goes; a lasting one stays while its trouble does.
+pub fn Notice.choose(mut n: Notice, id: u64, t: f64) -> Option<u64> {
+    if n.up() != .Some(id) { return .None }
+    n.done(id, t)
+    .Some(id)
+}

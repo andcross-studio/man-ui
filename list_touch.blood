@@ -1,0 +1,127 @@
+/// A finger on the list: it scrolls it, taps a row, or draws one aside; and a wheel. What it was on is known by its id, so rows may come and go
+/// under it (`list.blood`).
+namespace man
+
+/// What a finger on the list is doing.
+@derive(Copy)
+pub enum Hold { None, Pressed { x: f64, y: f64 }, Scrolling, Swiping { from: f64, x: f64, track: Track } }
+
+/// What a finger did, as it lifts, to the row `held`: tapped it, or drew it aside to do what is behind it.
+@derive(Copy, Eq)
+pub enum Did { Nothing, Tap, Act }
+
+/// A finger moves this far before it scrolls.
+const SLOP: f64 = 10.0
+/// Drawn over this much of its width, a row does what is behind it as the finger lifts. Faster than this (points a second), it goes the way
+/// it was thrown.
+const FULL: f64 = 0.6
+const THROWN: f64 = 300.0
+
+/// The row of the window under a point `y` down the view: the head that stays before what is under it.
+fn List.under(s: List, y: f64) -> Option<u64> {
+    let at = s.shown()
+    if y < 0.0 || y >= s.scroll.view { return .None }
+    if at.head is .Some(h) { if y < at.foot { return .Some(h) } }
+    for i in at.from..at.end { if y >= s.stands(i) && y < s.stands(i) + s.rows[i].tall.to_f64() { return .Some(i) } }
+    .None
+}
+
+/// How far aside row `i` of the window stands at `t`: 0 or less.
+pub fn List.shifted(s: List, i: u64, t: f64) -> f64 { if s.swept == .Some(s.rows[i].id) { if s.aside.done(t) { s.aside.to } else { std.f64.min(0.0, s.aside.at(t).x) } } else { 0.0 } }
+
+/// Lets the row that is drawn aside go back: the list scrolls, or what was behind it wasn't done after all.
+pub fn List.close(mut s: List, t: f64) { s.aside.turn(0.0, t) }
+
+pub fn List.awake(s: List, t: f64) -> bool { s.scroll.moving() || !s.aside.done(t) }
+
+/// A finger, at a place in the view.
+pub fn List.down(mut s: List, x: f64, y: f64, t: f64) {
+    s.scroll.step(t)
+    s.held = .None
+    // a finger stops a moving list, and does nothing else
+    if s.scroll.moving() {
+        s.close(t)
+        s.scroll.grab(y, t)
+        s.hold = .Scrolling
+        return
+    }
+    s.hold = .Pressed { x, y }
+    let .Some(i) = s.under(y) else { return }
+    // with a row aside, a finger anywhere else only puts it back
+    if s.aside.to < 0.0 && s.swept != .Some(s.rows[i].id) {
+        s.close(t)
+        return
+    }
+    let q = s.rows[i]
+    s.held = .Some(q.id)
+    s.opening.clear()
+    s.opening.push_bytes(s.opens.view_of()[q.at.to_u64()..(q.at + q.len).to_u64()])
+}
+
+pub fn List.drag(mut s: List, x: f64, y: f64, t: f64) {
+    match s.hold {
+        .None => {}
+        .Pressed { x: x0, y: y0 } => {
+            let across = std.f64.abs(x - x0)
+            let along = std.f64.abs(y - y0)
+            if along > SLOP && along >= across {
+                s.close(t)
+                s.scroll.grab(y, t)
+                s.hold = .Scrolling
+            } else if across > SLOP {
+                let open = s.held is .Some(_) && s.held == s.swept
+                let from = if open { s.aside.at(t).x } else { 0.0 }
+                // to the right, only one that is aside has anywhere to go
+                if s.behind <= 0.0 || s.held is .None || x > x0 && from >= 0.0 {
+                    s.hold = .None
+                    return
+                }
+                s.swept = s.held
+                s.aside = Spring { x: from, v: 0.0, to: from, t0: t, ..s.aside }
+                s.hold = .Swiping { from, x, track: Track.new() }
+            }
+        }
+        .Scrolling => s.scroll.drag(y, t)
+        .Swiping { from, x: x0, track } => {
+            let at = clamp(from + x - x0, 0.0 - s.wide, 0.0)
+            s.aside = Spring { x: at, v: 0.0, to: at, t0: t, ..s.aside }
+            let seen = track
+            seen.add(x, t)
+            s.hold = .Swiping { from, x: x0, track: seen }
+        }
+    }
+}
+
+/// The finger lifts, or, `lost`, was taken away. `held` is then the row it landed on, wherever that stands now, and `opening` what it opened when
+/// it did. To one that has gone, nothing was done. After an `Act` the app takes the row away, or `close`s it.
+pub fn List.up(mut s: List, x: f64, y: f64, t: f64, lost: bool) -> Did {
+    let was = s.hold
+    s.hold = .None
+    match was {
+        .None => .Nothing
+        .Pressed { .. } => {
+            let .Some(id) = s.held else { return .Nothing }
+            if lost || s.find(id) is .None { return .Nothing }
+            if s.aside.to == 0.0 { return .Tap }
+            // on the row that is aside: what is behind it, or it goes back
+            if x >= s.wide + s.aside.to { return .Act }
+            s.close(t)
+            .Nothing
+        }
+        .Scrolling => {
+            s.scroll.lift(lost, y, t)
+            .Nothing
+        }
+        .Swiping { track, .. } => {
+            let at = s.aside.x
+            let v = if lost { 0.0 } else { track.speed(t) }
+            let far = !lost && 0.0 - at > s.wide * FULL && v < THROWN
+            let open = !lost && (v < 0.0 - THROWN || 0.0 - at > s.behind * 0.5 && v < THROWN)
+            s.aside = Spring { x: at, v, to: if far { 0.0 - s.wide } else if open { 0.0 - s.behind } else { 0.0 }, t0: t, ..s.aside }
+            if far { .Act } else { .Nothing }
+        }
+    }
+}
+
+/// A wheel or a trackpad. Trackpads coast by themselves, so this doesn't, and it stops at the ends.
+pub fn List.wheel(mut s: List, by: f64) { if !(s.hold is .Scrolling) { s.scroll.to(s.scroll.x + by) } }

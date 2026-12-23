@@ -1,0 +1,135 @@
+namespace man
+
+const TICK: f64 = 0.008333333333
+
+/// Lets time pass, frame by frame.
+fn pass(mut n: Notice, from: f64, seconds: f64) -> f64 {
+    let t = from
+    while t < from + seconds {
+        t += TICK
+        n.step(t)
+    }
+    t
+}
+
+test "a notice stays eight seconds, fifteen when it has to be heard, and longer under a finger or a pointer" {
+    let n = Notice.new()
+    n.tell(1, 1.0)
+    let _ = pass(mut n, 1.0, 7.9)
+    assert n.up() == .Some(1)
+    let _ = pass(mut n, 8.9, 0.2)
+    assert n.up() is .None
+    n.heard = true
+    n.tell(2, 20.0)
+    let _ = pass(mut n, 20.0, 14.9)
+    assert n.up() == .Some(2)
+    let _ = pass(mut n, 34.9, 0.2)
+    assert n.up() is .None
+    n.heard = false
+    // a finger rests on it past its time, and lifts from its words
+    n.tell(3, 40.0)
+    let _ = pass(mut n, 40.0, 7.0)
+    n.down(.Some(.Words))
+    let t = pass(mut n, 47.0, 20.0)
+    assert n.up() == .Some(3) && n.lift(.Some(.Words), false, t) is .None
+    let _ = pass(mut n, t, 2.9)
+    assert n.up() == .Some(3)
+    let _ = pass(mut n, t + 2.9, 0.3)
+    assert n.up() is .None
+}
+
+test "a finger that landed on one notice's button never undoes what the next one tells of" {
+    let n = Notice.new()
+    n.tell(1, 1.0)
+    n.down(.Some(.Button))
+    // a second removal, from a key, before the finger lifts
+    n.tell(2, 1.1)
+    assert n.lift(.Some(.Button), false, 1.2) is .None && n.up() == .Some(2)
+    // a finger on this one does
+    n.down(.Some(.Button))
+    assert n.lift(.Some(.Button), false, 1.4) == .Some(2) && n.up() is .None
+    // once only, by whatever way
+    assert n.choose(2, 1.5) is .None
+    n.down(.Some(.Button))
+    assert n.lift(.Some(.Button), false, 1.6) is .None
+    // one that slid off, or was taken away, chose nothing, and the notice is still there
+    n.tell(3, 2.0)
+    n.down(.Some(.Button))
+    assert n.lift(.None, false, 2.1) is .None
+    n.down(.Some(.Button))
+    assert n.lift(.Some(.Button), true, 2.2) is .None && n.up() == .Some(3)
+    // and one that landed on the words doesn't choose by sliding onto the button
+    n.down(.Some(.Words))
+    assert n.lift(.Some(.Button), false, 2.3) is .None
+}
+
+test "a trouble that lasts gives way to what was just done, comes back after it, and goes with its cause" {
+    let n = Notice.new()
+    for i in 0..5 { n.last(.Some(9), 1.0 + i.to_f64() * TICK) }
+    assert n.up() == .Some(9)
+    n.tell(1, 2.0)
+    assert n.up() == .Some(1)
+    let _ = pass(mut n, 2.0, 8.1)
+    assert n.up() == .Some(9) && n.shown(12.0) == 1.0
+    let _ = pass(mut n, 12.0, 100.0)
+    assert n.up() == .Some(9)
+    n.last(.None, 200.0)
+    assert n.up() is .None && n.shown(201.5) == 0.0
+}
+
+test "while a notice stands the app sleeps until it goes, and with none it sleeps for good" {
+    let n = Notice.new()
+    assert n.wakes(1.0) is .None
+    n.tell(1, 1.0)
+    assert n.wakes(1.1) == .Some(1.1)
+    assert n.wakes(3.0) == .Some(9.0)
+    n.step(9.0)
+    assert n.up() is .None && n.wakes(9.1) == .Some(9.1) && n.wakes(11.0) is .None
+    n.last(.Some(9), 20.0)
+    assert n.wakes(22.0) is .None
+}
+
+test "whatever comes and goes, a notice never jumps, and only one that is there is ever chosen" (seed: u64, mut r: std.Tape) {
+    let n = Notice.new()
+    let t: f64 = 1.0
+    let next: u64 = 1
+    let landed: Option<u64> = .None
+    let was: f64 = 0.0
+    for _ in 0..600 {
+        let long = r.pick(20) == 0
+        t += if long { 0.5 } else { TICK }
+        n.step(t)
+        let before = n.up()
+        let on: Option<Part> = match r.pick(3) {
+            0 => .None
+            1 => .Some(.Words)
+            _ => .Some(.Button)
+        }
+        match r.pick(14) {
+            0 => {
+                n.tell(next, t)
+                next += 1
+            }
+            1 => n.last(if r.pick(2) == 0 { .Some(1000) } else { .None }, t)
+            2 => {
+                n.down(on)
+                landed = if on == .Some(.Button) { before } else { .None }
+            }
+            3 => {
+                let got = n.lift(on, r.pick(5) == 0, t)
+                if got is .Some(id) { assert before == .Some(id) && landed == .Some(id) && on == .Some(.Button) }
+                landed = .None
+            }
+            _ => {}
+        }
+        let now = n.shown(t)
+        assert now >= 0.0 && now <= 1.0
+        // the most a spring of its length moves in a frame
+        assert long || std.f64.abs(now - was) < 0.12
+        was = now
+    }
+    let _ = n.lift(.None, true, t)
+    n.last(.None, t)
+    let end = pass(mut n, t, 12.0)
+    assert n.up() is .None && n.shown(end) == 0.0 && n.wakes(end) is .None
+}

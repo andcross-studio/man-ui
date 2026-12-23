@@ -1,0 +1,511 @@
+namespace man
+
+const FRAME: f64 = 0.008333333333
+
+/// What a store has: every row, by a number that is its name for good, its true height, and whether it heads others.
+struct Store { rows: Vec<(u32, f32, bool)> }
+
+fn some(mut r: std.Tape, n: u64) -> Store { Store { rows: [(1000 + i.to_u32(), 20.0 + r.pick(200).to_f32(), r.pick(7) == 0) for i in 0..n] } }
+
+fn name_of(id: u32) -> Id { Id { hi: 7, lo: id.to_u64() } }
+
+/// Gives the rows `from` up to `end`, as the answer to `question`.
+fn give(s: Store, mut l: List, from: u64, end: u64, t: f64, question: u64 = 1) {
+    for i in std.num.min<u64>(from, s.rows.len())..std.num.min<u64>(end, s.rows.len()) {
+        // two in three open the same place
+        l.add(name_of(s.rows[i].0), s.rows[i].1, [9u8, (s.rows[i].0 % 3).to_u8()], s.rows[i].2)
+    }
+    l.set(question, std.num.min<u64>(from, s.rows.len()), s.rows.len(), t)
+}
+
+/// All of them at once.
+fn whole(s: Store) -> List {
+    let l = List.new(600.0)
+    give(s, mut l, 0, s.rows.len(), 0.0)
+    l
+}
+
+/// Where a row stands in the view, if it has come.
+fn seen(l: List, id: u32) -> Option<f64> { if l.find(name_of(id)) is .Some(i) { .Some(l.stands(i)) } else { .None } }
+
+fn same(a: Option<f64>, b: Option<f64>) -> bool { if a is .Some(x) && b is .Some(y) { std.f64.abs(x - y) < 0.001 } else { a is .None && b is .None } }
+
+fn id_of(l: List, i: u64) -> u32 { l.rows[i].id.lo.to_u32() }
+
+/// Checks what is said to be in view against every row of the window, one by one.
+fn right(l: List) -> bool {
+    let at = l.shown()
+    let head: Option<u64> = .None
+    for i in 0..l.rows.len() {
+        let y = l.stands(i)
+        if y + l.rows[i].tall.to_f64() > 0.001 && y < l.scroll.view - 0.001 && (i < at.from || i >= at.end) { return false }
+        if l.rows[i].head && y < 0.0 { head = .Some(i) }
+    }
+    if at.end == 0 { return true }
+    at.head == head && at.end - at.from <= 34
+}
+
+test "a tap is on the row it landed on, though rows come and go before the finger lifts" (seed: u64, mut r: std.Tape) {
+    let s = some(mut r, 60)
+    let l = whole(s)
+    l.scroll.to(r.pick(3000).to_f64())
+    let y = r.pick(600).to_f64()
+    let .Some(i) = l.under(y) else {
+        assert false
+        return
+    }
+    let on = id_of(l, i)
+    let was = seen(l, on)
+    l.down(100.0, y, 1.0)
+    // from another device: some rows go, some come, above it and below
+    let gone = r.pick(4) == 0
+    let left: Vec<(u32, f32, bool)> = [(5000, 300.0, false)]
+    for q in s.rows { if q.0 != on && r.pick(3) > 0 || q.0 == on && !gone { left.push(q) } }
+    left.push((5001, 900.0, false))
+    give(Store { rows: move left }, mut l, 0, 99, 1.05)
+    // and it stayed under the finger, unless the list is now too short above it
+    if !gone && l.scroll.x > 0.0 && l.scroll.x < l.scroll.max { assert same(seen(l, on), was) }
+    assert l.up(100.0, y, 1.1, false) == if gone { Did.Nothing } else { .Tap }
+    // what it opened when the finger landed is what it opens
+    if !gone { assert l.held == .Some(name_of(on)) && l.opening.view_of() == [9u8, (on % 3).to_u8()] }
+}
+
+test "a long list, a window at a time: nothing in view moves as they come, and every row is reached" (seed: u64, mut r: std.Tape) {
+    let s = some(mut r, 300)
+    let l = List.new(800.0)
+    give(s, mut l, 0, 40, 0.0)
+    let t: f64 = 1.0
+    let y: f64 = 400.0
+    // what was asked for, and when it comes
+    let asked: Option<(u64, u64, f64)> = .None
+    for i in 0..450u64 {
+        t += FRAME
+        l.scroll.step(t)
+        let k = i % 90
+        if k == 0 {
+            y = if r.pick(3) == 0 { 100.0 } else { 700.0 }
+            l.down(100.0, y, t)
+        } else if k < 9 {
+            y += if y > 400.0 && k > 0 { 0.0 - r.pick(70).to_f64() } else { r.pick(70).to_f64() }
+            l.drag(100.0, y, t)
+        } else if k == 9 { let _ = l.up(100.0, y, t, false) }
+        let (from, end) = l.wants()
+        if asked is .None && (from < l.first || end > l.first + l.rows.len()) { asked = .Some((from, end, t + 0.004 * r.pick(12).to_f64())) }
+        if asked is .Some(q) && q.2 <= t {
+            let at = l.shown()
+            let watch: Vec<(u32, f64)> = [(id_of(l, j), l.stands(j)) for j in at.from..at.end]
+            give(s, mut l, q.0, q.1, t)
+            for w in watch { if seen(l, w.0) is .Some(now) { assert std.f64.abs(now - w.1) < 0.001 } }
+            asked = .None
+        }
+        assert right(l)
+        assert l.scroll.x > 0.0 - 800.0 && l.scroll.x < l.scroll.max + 800.0
+    }
+    // left alone it comes to rest with all it shows
+    for _ in 0..900 {
+        t += FRAME
+        l.scroll.step(t)
+        let (from, end) = l.wants()
+        if from < l.first || end > l.first + l.rows.len() { give(s, mut l, from, end, t) }
+    }
+    assert !l.scroll.moving() && !l.shown().hole
+    // the bar is honest: as far down as the row in view truly is, to a twentieth
+    let all: f64 = 0.0
+    let over: f64 = 0.0
+    let top = l.first + l.shown().from
+    for i in 0..300u64 {
+        if i < top { over += s.rows[i].1.to_f64() }
+        all += s.rows[i].1.to_f64()
+    }
+    assert std.f64.abs(l.scroll.x / l.scroll.max - over / all) < 0.05
+    // both ends are true ones
+    for end in [false, true] {
+        for _ in 0..4 {
+            l.scroll.to(if end { l.scroll.max } else { 0.0 })
+            let w = l.wants()
+            give(s, mut l, w.0, w.1, t)
+        }
+        l.scroll.to(if end { l.scroll.max } else { 0.0 })
+        let at = l.shown()
+        if end { assert l.first + at.end == 300 && std.f64.abs(l.stands(at.end - 1) + l.rows[at.end - 1].tall.to_f64() - 800.0) < 0.001 } else { assert l.first + at.from == 0 && l.stands(0) == 0.0 }
+    }
+}
+
+test "whatever is done to a list, what is seen stays where it was, and it comes to rest within its ends" (seed: u64, mut r: std.Tape) {
+    let s = some(mut r, 120)
+    let l = whole(s)
+    let t: f64 = 1.0
+    let y: f64 = 300.0
+    let down = false
+    let next: u32 = 9000
+    for _ in 0..400 {
+        t += FRAME
+        l.scroll.step(t)
+        // a row in view to watch: the first that starts in it
+        let at = l.shown()
+        let watch = if at.from + 1 < at.end { id_of(l, at.from + 1) } else { 0 }
+        let was = seen(l, watch)
+        let n = s.rows.len()
+        match r.pick(16) {
+            0 => {
+                if down { let _ = l.up(100.0, y, t, r.pick(3) == 0) } else { l.down(100.0, y, t) }
+                down = !down
+            }
+            1 => if n > 1 {
+                let i = r.pick(n)
+                if s.rows[i].0 != watch && i != at.from {
+                    let _ = s.rows.remove(i)?
+                    give(s, mut l, 0, 999, t)
+                    if !(l.hold is .Pressed { .. }) { assert same(seen(l, watch), was) }
+                }
+            }
+            2 => {
+                let i = r.pick(n + 1)
+                s.rows.insert(i, (next, 20.0 + r.pick(200).to_f32(), false))?
+                next += 1
+                give(s, mut l, 0, 999, t)
+                if i <= at.from { assert same(seen(l, watch), was) || l.hold is .Pressed { .. } }
+            }
+            3 => if n > 0 {
+                let i = r.pick(n)
+                let above = l.stands(i) < 0.0
+                s.rows[i].1 = 20.0 + r.pick(300).to_f32()
+                l.put(name_of(s.rows[i].0), s.rows[i].1, t)
+                if above { assert same(seen(l, watch), was) }
+            }
+            _ => if down {
+                y += r.pick(41).to_f64() - 20.0
+                l.drag(100.0, y, t)
+            }
+        }
+        assert right(l)
+    }
+    let _ = l.up(100.0, y, t, true)
+    for _ in 0..1500 {
+        t += FRAME
+        l.scroll.step(t)
+    }
+    assert !l.scroll.moving() && l.scroll.x >= 0.0 && l.scroll.x <= l.scroll.max
+}
+
+test "a list emptied while it coasts, bounces or is held comes to rest empty, and fills again" {
+    for how in 0..3u64 {
+        let l = whole(Store { rows: [(i.to_u32() + 1, 50.0f32, false) for i in 0..100u64] })
+        l.scroll.to(4000.0)
+        if how == 0 { l.scroll.glide = .Coast { x: 4000.0, v: 3000.0, t0: 1.0 } }
+        if how == 1 {
+            l.scroll.glide = .Coast { x: 4300.0, v: 4000.0, t0: 1.0 }
+            for k in 1..8 { l.scroll.step(1.0 + k.to_f64() * FRAME) }
+        }
+        if how == 2 {
+            l.down(10.0, 300.0, 1.0)
+            l.drag(10.0, 250.0, 1.02)
+        }
+        give(Store { rows: [] }, mut l, 0, 9, 1.1)
+        assert l.shown().end == 0 && l.under(10.0) is .None && l.wants().0 == 0 && l.wants().1 >= 10
+        assert l.up(100.0, 250.0, 1.2, false) == .Nothing
+        for k in 0..600 { l.scroll.step(1.2 + k.to_f64() * FRAME) }
+        assert l.scroll.x == 0.0 && !l.scroll.moving()
+        give(Store { rows: [(7, 50.0, false)] }, mut l, 0, 9, 9.0)
+        assert l.under(10.0) == .Some(0)
+    }
+}
+
+test "an empty list asks for a screenful, so its first rows come in the first answer, and so do those of a search that had found nothing" {
+    let s = Store { rows: [(i.to_u32() + 1, 70.0f32, false) for i in 0..500u64] }
+    let l = List.new(800.0)
+    for t in [1.0f64, 2.0] {
+        let w = l.wants()
+        give(s, mut l, w.0, w.1, t)
+        assert !l.shown().hole && l.shown().end >= 12 && l.all == 500
+        // a search finds nothing; then a letter is taken away
+        give(Store { rows: [] }, mut l, 0, 0, t + 0.5)
+        assert l.shown().end == 0 && !l.shown().hole
+    }
+}
+
+/// Blood Bank as a list sees it (`Desk.ask`): told in every frame what is wanted, it works only when it is asked something else and hasn't
+/// given it already.
+@derive(Copy)
+struct Bank { last: Option<(u64, u64, u64)>, from: u64, end: u64, question: u64, work: u64 }
+
+/// Runs a list for a while as a screen would: each frame it says what it wants, whole, and gives the list what there is. Says how often the
+/// bank worked, and in how many frames the list was awake.
+fn lived(s: Store, mut l: List, mut b: Bank, question: u64, from: f64, frames: u64) -> (u64, u64) {
+    let work = b.work
+    let awake: u64 = 0
+    for i in 0..frames {
+        let t = from + i.to_f64() * FRAME
+        l.scroll.step(t)
+        let w = l.wants()
+        let ask = (question, w.0, w.1)
+        if b.last != .Some(ask) {
+            b.last = .Some(ask)
+            let n = s.rows.len()
+            if b.question != question || std.num.min<u64>(w.0, n) < b.from || std.num.min<u64>(w.1, n) > b.end {
+                b = Bank { from: std.num.min<u64>(w.0, n), end: std.num.min<u64>(w.1, n), question, work: b.work + 1, ..b }
+            }
+        }
+        give(s, mut l, b.from, b.end, t, question)
+        if l.awake(t) { awake += 1 }
+    }
+    (b.work - work, awake)
+}
+
+fn bank() -> Bank { Bank { last: .None, from: 0, end: 0, question: 0, work: 0 } }
+
+test "a screen says what it wants in every frame, and an empty list and a list at rest make no work and let the app sleep" {
+    let none = Store { rows: [] }
+    let l = List.new(800.0)
+    let b = bank()
+    assert lived(none, mut l, mut b, 1, 1.0, 600) == (1, 0)
+    // a finger on it wakes nothing that stays awake
+    l.down(100.0, 300.0, 9.0)
+    l.drag(100.0, 500.0, 9.1)
+    let _ = l.up(100.0, 500.0, 9.2, false)
+    let _ = lived(none, mut l, mut b, 1, 9.2, 300)
+    assert lived(none, mut l, mut b, 1, 12.0, 600) == (0, 0)
+    // rows shorter and taller than guessed: a few asks at first, then none
+    for tall in [18.0f32, 70.0, 400.0] {
+        let s = Store { rows: [(i.to_u32() + 1, tall, false) for i in 0..500u64] }
+        let l = List.new(800.0)
+        let b = bank()
+        assert lived(s, mut l, mut b, 1, 1.0, 60).0 <= 5
+        assert lived(s, mut l, mut b, 1, 2.0, 600) == (0, 0)
+        // thrown, there is work as it goes, and once it rests it's quiet again
+        for k in 0..11 { if k == 0 { l.down(100.0, 700.0, 8.0) } else { l.drag(100.0, 700.0 - 40.0 * k.to_f64(), 8.0 + k.to_f64() * FRAME) } }
+        let _ = l.up(100.0, 260.0, 8.1, false)
+        assert lived(s, mut l, mut b, 1, 8.1, 900).1 > 0
+        assert l.scroll.x > 100.0
+        assert lived(s, mut l, mut b, 1, 16.0, 600) == (0, 0)
+        // another search, that finds nothing, and then a letter taken away: nobody asks again, and each is shown from its top at once
+        assert lived(none, mut l, mut b, 2, 22.0, 600) == (1, 0) && l.shown().end == 0
+        assert lived(s, mut l, mut b, 3, 28.0, 1).0 == 1
+        assert l.scroll.x == 0.0 && l.shown().end > 0 && !l.shown().hole
+    }
+}
+
+test "rows told again and again are no work: the same window leaves a finger, a throw and a row drawn aside alone, and takes no memory" {
+    let s = Store { rows: [(i.to_u32() + 1, 60.0f32, false) for i in 0..300u64] }
+    let l = whole(s)
+    l.wide = 390.0
+    l.behind = 90.0
+    let _ = swipe(mut l, 2, 0.0 - 70.0, 1.0)
+    give(s, mut l, 0, 300, 2.0)
+    give(s, mut l, 0, 300, 2.0)
+    let before = std.perf.heap_allocs()
+    for i in 0..200 { give(s, mut l, 0, 300, 3.0 + i.to_f64() * FRAME) }
+    assert std.perf.heap_allocs() == before
+    assert l.shifted(2, 6.0) == 0.0 - 90.0 && l.scroll.x == 0.0
+}
+
+test "asked for by the row that stays, a list says which: the one under a finger, or the first in view, and none in a throw" {
+    let l = whole(Store { rows: [(i.to_u32() + 1, 60.0f32, false) for i in 0..100u64] })
+    l.scroll.to(600.0)
+    assert l.stays() == .Some((name_of(11), 10))
+    l.down(100.0, 130.0, 1.0)
+    assert l.stays() == .Some((name_of(13), 12))
+    let _ = l.up(100.0, 130.0, 1.1, false)
+    l.scroll.glide = .Coast { x: 600.0, v: 900.0, t0: 2.0 }
+    assert l.stays() is .None
+}
+
+test "a kept place is come back to, though rows above it have come and gone and most have yet to come" {
+    let s = Store { rows: [(i.to_u32() + 1, 40.0 + (i * 37 % 90).to_f32(), false) for i in 0..500u64] }
+    let l = List.new(800.0)
+    // only the rows about the kept one are here
+    give(s, mut l, 280, 330, 1.0)
+    assert l.back_to(name_of(301), 25.0) && seen(l, 301) == .Some(0.0 - 25.0) && !l.shown().hole
+    // the rest come, and it stands where it stood
+    give(s, mut l, 200, 400, 2.0)
+    assert same(seen(l, 301), .Some(0.0 - 25.0))
+    // with a hundred gone above it, the same place is the same row
+    let left = Store { rows: [r for r in s.rows if r.0 > 100] }
+    let m = List.new(800.0)
+    give(left, mut m, 180, 230, 1.0)
+    assert m.back_to(name_of(301), 25.0) && seen(m, 301) == .Some(0.0 - 25.0)
+    // one that has gone is said to be, and nothing moves
+    let was = m.scroll.x
+    assert !m.back_to(name_of(50), 0.0) && m.scroll.x == was
+    // and the first answer to the first question doesn't send it to the top
+    give(left, mut m, 180, 240, 2.0)
+    assert same(seen(m, 301), .Some(0.0 - 25.0))
+}
+
+test "the head that stays is pushed off by the next, and a finger on it is on it" {
+    let l = whole(Store { rows: [(i.to_u32() + 1, if i % 10 == 0 { 40.0f32 } else { 100.0f32 }, i % 10 == 0) for i in 0..40u64] })
+    // the second head starts at 940
+    for (x, foot) in [(500.0f64, 40.0f64), (900.0, 40.0), (920.0, 20.0)] {
+        l.scroll.to(x)
+        assert l.shown().head == .Some(0) && l.shown().foot == foot
+        assert l.under(foot - 1.0) == .Some(0) && l.under(foot + 1.0) != .Some(0)
+    }
+    l.scroll.to(940.0)
+    assert l.shown().head is .None && l.under(1.0) == .Some(10)
+}
+
+test "a row brought in shows whole, clear of its head" (seed: u64, mut r: std.Tape) {
+    let s = some(mut r, 60)
+    let l = whole(s)
+    l.scroll.to(r.pick(5000).to_f64())
+    let i = r.pick(60)
+    l.reveal(name_of(s.rows[i].0))
+    let over: f64 = 0.0
+    for k in 0..i { if s.rows[k].2 { over = s.rows[k].1.to_f64() } }
+    if s.rows[i].2 { over = 0.0 }
+    assert l.stands(i) >= over - 0.001 && l.stands(i) + s.rows[i].1.to_f64() <= 600.001
+}
+
+test "ten thousand rows: a frame, a finger, a row that grows and a window that moves on take no memory" {
+    let s = Store { rows: [(i.to_u32() + 1, 40.0 + (i % 50).to_f32(), i % 100 == 0) for i in 0..10000u64] }
+    let l = List.new(800.0)
+    give(s, mut l, 0, 200, 0.0)
+    l.down(100.0, 500.0, 0.5)
+    let _ = l.up(100.0, 500.0, 0.6, false)
+    let before = std.perf.heap_allocs()
+    let sets: u64 = 0
+    for i in 0..1200u64 {
+        let t = 1.0 + i.to_f64() * FRAME
+        l.scroll.step(t)
+        if i % 60 == 0 { l.down(100.0, 700.0, t) } else if i % 60 == 10 { let _ = l.up(100.0, 200.0, t, false) } else if i % 60 < 10 { l.drag(100.0, 700.0 - (i % 60).to_f64() * 50.0, t) }
+        l.put(name_of((l.first + i % 20).to_u32() + 1), 40.0 + (i % 60).to_f32(), t)
+        let w = l.wants()
+        if w.0 < l.first || w.1 > l.first + l.rows.len() {
+            give(s, mut l, w.0, w.1, t)
+            sets += 1
+        }
+        assert right(l)
+    }
+    assert std.perf.heap_allocs() == before && sets > 20
+}
+
+/// Throws ten thousand rows about, with the rows asked for `late` frames in coming. Says how many frames had a blank in view, and the most
+/// rows ever asked for.
+fn thrown(late: u64) -> (u64, u64) {
+    let s = Store { rows: [(i.to_u32() + 1, 40.0 + (i * 37 % 90).to_f32(), false) for i in 0..10000u64] }
+    let l = List.new(800.0)
+    give(s, mut l, 0, 60, 0.0)
+    let asked: Option<(u64, u64, u64)> = .None
+    let most: u64 = 0
+    let blanks: u64 = 0
+    for i in 0..4000u64 {
+        let t = 1.0 + i.to_f64() * FRAME
+        l.scroll.step(t)
+        // eight flicks one on another, then eight back; and in every third the throw is caught in full flight and thrown the other way
+        let k = i % 60
+        let on = i / 480 % 2 == 0
+        let way = if on != (i / 60 % 3 == 2) { 0.0 - 50.0 } else { 50.0 }
+        if k == 0 { l.down(100.0, 400.0 - way * 5.0, t) } else if k < 10 { l.drag(100.0, 400.0 - way * 5.0 + way * k.to_f64(), t) } else if k == 10 { let _ = l.up(100.0, 400.0 + way * 4.0, t, false) }
+        if asked is .Some(q) && q.2 <= i {
+            give(s, mut l, q.0, q.1, t)
+            asked = .None
+        }
+        let w = l.wants()
+        most = std.num.max<u64>(most, w.1 - w.0)
+        if asked is .None && (w.0 < l.first || w.1 > l.first + l.rows.len()) { asked = .Some((w.0, w.1, i + late)) }
+        if l.shown().hole { blanks += 1 }
+    }
+    (blanks, most)
+}
+
+test "ten thousand rows thrown as hard as a finger can, caught and thrown back: none in view is ever blank, though they come five frames late" {
+    for late in [1u64, 2, 5] {
+        let (blanks, most) = thrown(late)
+        assert blanks == 0
+        assert most < 150
+    }
+    // and there is as much again in hand
+    assert thrown(10).0 == 0
+}
+
+/// A finger that lands on row `i` and moves by `dx` in ten steps, `dt` apart.
+fn swipe(mut l: List, i: u64, dx: f64, t: f64, dt: f64 = 0.03) -> Did {
+    let y = l.stands(i) + 10.0
+    l.down(300.0, y, t)
+    for k in 1..11 { l.drag(300.0 + dx * k.to_f64() / 10.0, y, t + k.to_f64() * dt) }
+    l.up(300.0 + dx, y, t + 10.0 * dt + 0.06, false)
+}
+
+fn swiping() -> List {
+    let l = whole(Store { rows: [(i.to_u32() + 1, 60.0f32, false) for i in 0..40u64] })
+    l.wide = 390.0
+    l.behind = 90.0
+    l
+}
+
+test "a row drawn aside stays open, does what is behind it, or goes back; and only one is aside at a time" {
+    let l = swiping()
+    // a little way: back
+    assert swipe(mut l, 2, 0.0 - 40.0, 1.0) == .Nothing && l.shifted(2, 3.0) == 0.0
+    // past half of what is behind: open, and nothing done yet
+    assert swipe(mut l, 2, 0.0 - 70.0, 4.0) == .Nothing && l.shifted(2, 6.0) == 0.0 - 90.0 && l.shifted(3, 6.0) == 0.0
+    // a tap on another row puts it back and is no tap
+    l.down(100.0, l.stands(5) + 5.0, 7.0)
+    assert l.up(100.0, l.stands(5) + 5.0, 7.05, false) == .Nothing && l.shifted(2, 9.0) == 0.0
+    // a tap on what is behind does it; one on the row's own words puts it back
+    let _ = swipe(mut l, 2, 0.0 - 70.0, 10.0)
+    l.down(350.0, l.stands(2) + 5.0, 12.0)
+    assert l.up(350.0, l.stands(2) + 5.0, 12.05, false) == .Act && l.held == .Some(name_of(3))
+    l.down(100.0, l.stands(2) + 5.0, 13.0)
+    assert l.up(100.0, l.stands(2) + 5.0, 13.05, false) == .Nothing && l.shifted(2, 15.0) == 0.0
+    // nearly all the way does it at once
+    assert swipe(mut l, 4, 0.0 - 280.0, 16.0) == .Act && l.held == .Some(name_of(5))
+    l.close(17.0)
+    // to the right there is nothing, and with nothing behind rows don't move
+    assert swipe(mut l, 6, 200.0, 20.0) == .Nothing && l.shifted(6, 20.3) == 0.0
+    l.behind = 0.0
+    assert swipe(mut l, 6, 0.0 - 280.0, 22.0) == .Nothing && l.shifted(6, 22.3) == 0.0
+}
+
+test "a row that goes while it is drawn aside takes nothing with it, and comes back whole" {
+    let l = swiping()
+    let y = l.stands(2) + 10.0
+    l.down(300.0, y, 1.0)
+    for k in 1..11 { l.drag(300.0 - 28.0 * k.to_f64(), y, 1.0 + k.to_f64() * 0.03) }
+    assert l.shifted(2, 1.3) < 0.0 - 200.0
+    // another device takes it away, under the finger
+    give(Store { rows: [(i.to_u32() + 1, 60.0f32, false) for i in 0..40u64 if i != 2] }, mut l, 0, 40, 1.35)
+    assert l.up(20.0, y, 1.4, false) == .Nothing
+    for i in 0..8u64 { assert l.shifted(i, 1.4) == 0.0 }
+    // undone
+    give(Store { rows: [(i.to_u32() + 1, 60.0f32, false) for i in 0..40u64] }, mut l, 0, 40, 2.0)
+    assert l.shifted(2, 2.0) == 0.0
+}
+
+test "whichever way a finger wanders, a list scrolls or a row is drawn aside, never both, and all is still in the end" (seed: u64, mut r: std.Tape) {
+    let l = swiping()
+    let t: f64 = 1.0
+    for _ in 0..12 {
+        let x = 100.0 + r.pick(250).to_f64()
+        let y = 20.0 + r.pick(560).to_f64()
+        l.down(x, y, t)
+        let top = l.scroll.x
+        let lean = r.pick(5).to_f64() - 2.0
+        for _ in 0..r.pick(25) {
+            t += FRAME
+            x += lean * 4.0 + r.pick(9).to_f64() - 4.0
+            y += (2.0 - std.f64.abs(lean)) * 4.0 + r.pick(9).to_f64() - 4.0
+            l.drag(x, y, t)
+            if l.hold is .Swiping { .. } { assert l.scroll.x == top } else if l.hold is .Scrolling { assert l.aside.to == 0.0 }
+            let aside: u64 = 0
+            for i in l.shown().from..l.shown().end {
+                let d = l.shifted(i, t)
+                assert d <= 0.0 && d >= 0.0 - l.wide - 0.001
+                if d < 0.0 { aside += 1 }
+            }
+            assert aside <= 1
+        }
+        t += FRAME
+        let did = l.up(x, y, t, r.pick(6) == 0)
+        if did == .Act { l.close(t) }
+        for _ in 0..r.pick(200) {
+            t += FRAME
+            l.scroll.step(t)
+        }
+    }
+    for _ in 0..900 {
+        t += FRAME
+        l.scroll.step(t)
+    }
+    assert !l.awake(t) && (l.aside.to == 0.0 || l.aside.to == 0.0 - l.behind)
+}

@@ -1,0 +1,8 @@
+/// Ten thousand made-up postcards: the smallest screen that uses all of Man UI.
+Package {
+    name: "postcards"
+    caps: []
+    deps: [Dep { name: "man", caps: [] }]
+    ffi: Ffi { symbols: ["cards_*"] }
+    batches: [Batch { name: "postcards", include: ["postcards/*.blood"] }]
+}

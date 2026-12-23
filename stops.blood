@@ -1,0 +1,102 @@
+/// A list as someone who can't see it goes through it. A row is one stop. What it says and what can be done with it are the screen's, from the
+/// same props that draw it; this is what the list alone knows: which row, its place among them all, its box, and what comes next. Nothing
+/// here is worked out until a screen reader asks, and a list that only scrolls changes none of it.
+namespace man
+
+/// What a move finds: a row of the window; nothing more that way; or that the row with this number has to come first, and the move is then made
+/// again.
+@derive(Copy, Eq)
+pub enum Next { Row(u64), End, Wait(u64) }
+
+/// Which way a move goes.
+@derive(Copy, Eq)
+pub enum Way { On, Back }
+
+/// The one number a system knows a row by, 56 bits and never 0: from what the row is, and which list it is in.
+@overflow(wrap)
+pub fn List.stop(list: u64, id: Id) -> u64 {
+    let k = list
+    for part in [id.hi, id.lo] {
+        k = (k ^ part) * 0x9E3779B97F4A7C15
+        k = k ^ k >> 32
+    }
+    let n = k & 0xFFFFFFFFFFFFFF
+    if n == 0 { 1 } else { n }
+}
+
+/// The row of the window that number is, if it is here.
+pub fn List.by_stop(s: List, list: u64, stop: u64) -> Option<u64> {
+    for i in 0..s.rows.len() { if List.stop(list, s.rows[i].id) == stop { return .Some(i) } }
+    .None
+}
+
+/// Row `i`'s place among them all, from 1, and how many there are.
+pub fn List.rank(s: List, i: u64) -> (u64, u64) { (s.first + i + 1, s.all) }
+
+/// Where the window stands in the view, which is what every row's box moves with: scrolling, and a better guess of what is above, change only this.
+pub fn List.pane(s: List) -> f64 { s.above() - s.scroll.x }
+
+/// Row `i`'s box, from the pane's top: where it starts and how tall it is. The head that stays has the box it is seen in.
+pub fn List.box(s: List, i: u64) -> (f64, f64) {
+    let tall = s.rows[i].tall.to_f64()
+    let at = s.shown()
+    (if at.head == .Some(i) { at.foot - tall - s.pane() } else { s.tops[i] }, tall)
+}
+
+/// The row next to row `i`, or, with `head`, the nearest that way that heads a section.
+pub fn List.beside(s: List, i: u64, way: Way, head: bool = false) -> Next {
+    let on = way == .On
+    let k = i
+    while if on { k + 1 < s.rows.len() } else { k > 0 } {
+        k = if on { k + 1 } else { k - 1 }
+        if !head || s.rows[k].head { return .Row(k) }
+    }
+    if on { if s.first + s.rows.len() < s.all { .Wait(s.first + s.rows.len()) } else { .End } } else if s.first > 0 { .Wait(s.first - 1) } else { .End }
+}
+
+/// The same from the row in focus. If that is out of the window it has to come back first. When it does, look at `focus` before making the move
+/// again: if the row has gone meanwhile, another has its place, and that is the one to tell of. With no row in focus there is nowhere to go from.
+pub fn List.next(s: List, way: Way, head: bool = false) -> Next {
+    let .Some(id) = s.focus else { return .End }
+    if s.find(id) is .Some(i) { s.beside(i, way, head) } else { .Wait(s.focus_at) }
+}
+
+/// The screen reader has come to a row, which is brought in to show whole; or, with none, has left the list.
+pub fn List.come_to(mut s: List, id: Option<Id>) {
+    s.focus = id
+    s.place_focus()
+    if id is .Some(k) { s.reveal(k) }
+}
+
+/// Goes to where a row that has yet to come will be, so that it is asked for.
+pub fn List.toward(mut s: List, number: u64) { s.scroll.to(s.top(number) - s.scroll.view * 0.5) }
+
+/// The window has changed: notes the number of the row in focus. If the window covers the number it had and it isn't there, it went while it
+/// was out of sight, and the row that stands there now has its place, or the last one.
+fn List.place_focus(mut s: List) {
+    let .Some(id) = s.focus else { return }
+    let end = s.first + s.rows.len()
+    if s.find(id) is .None {
+        if s.rows.is_empty() || s.focus_at < s.first || s.focus_at >= end && end < s.all { return }
+        s.focus = .Some(s.rows[std.num.min<u64>(s.focus_at, end - 1) - s.first].id)
+    }
+    if s.focus is .Some(now) { if s.find(now) is .Some(i) { s.focus_at = s.first + i } }
+}
+
+/// These rows are about to take the window's place. If the one in focus is gone from among them, the next has it, or else the one before. One
+/// that is only out of the new window keeps it.
+fn List.pass_focus(mut s: List, first: u64, all: u64, rows: [Row]) {
+    let .Some(id) = s.focus else { return }
+    if all == 0 && rows.is_empty() {
+        s.focus = .None
+        return
+    }
+    let .Some(i) = s.find(id) else { return }
+    if found(rows, id) is .Some(_) { return }
+    let after: Option<Id> = .None
+    for k in i + 1..s.rows.len() { if after is .None && found(rows, s.rows[k].id) is .Some(_) { after = .Some(s.rows[k].id) } }
+    let before: Option<Id> = .None
+    for k in 0..i { if found(rows, s.rows[k].id) is .Some(_) { before = .Some(s.rows[k].id) } }
+    // the new window spans the place it had: so it has gone, and isn't merely elsewhere
+    if after is .Some(_) && (before is .Some(_) || first == 0) { s.focus = after } else if before is .Some(_) && first + rows.len() >= all { s.focus = before }
+}

@@ -1,0 +1,199 @@
+namespace man
+
+/// Three hundred rows, one in ten a head, and what the bank has given of them.
+fn long_list() -> (Store, List) {
+    let s = Store { rows: [(i.to_u32() + 1, if i % 10 == 0 { 36.0f32 } else { 50.0 + (i * 7 % 40).to_f32() }, i % 10 == 0) for i in 0..300u64] }
+    let l = List.new(800.0)
+    give(s, mut l, 0, 40, 0.0)
+    (move s, move l)
+}
+
+/// Makes one move from the row in focus, as a screen reader's bridge would, bringing rows as they are waited for. Says which row it came to,
+/// or 0 at an end.
+fn go(s: Store, mut l: List, way: Way, head: bool, mut waits: u64) -> u32 {
+    let from = l.focus
+    for _ in 0..60 {
+        match l.next(way, head) {
+            .Row(k) => {
+                let id = l.rows[k].id
+                l.come_to(.Some(id))
+                let w = l.wants()
+                give(s, mut l, w.0, w.1, 1.0)
+                return id.lo.to_u32()
+            }
+            .End => return 0
+            .Wait(n) => {
+                waits += 1
+                // whoever holds the rows gives those from the one in focus on to the one waited for
+                let at = l.focus_at
+                give(s, mut l, std.num.min<u64>(at, n), std.num.max<u64>(at, n) + 20, 1.0)
+                // it had gone: the row in its place is the one to tell of
+                if l.focus != from { return if l.focus is .Some(id) { id.lo.to_u32() } else { 0 } }
+            }
+        }
+    }
+    0
+}
+
+test "every row of three hundred is met once, in order, there and back, while windows of them land; each shows whole" {
+    let (s, l) = long_list()
+    l.come_to(.Some(name_of(1)))
+    let waits: u64 = 0
+    for want in 2..301u32 {
+        assert go(s, mut l, .On, false, mut waits) == want
+        let .Some(i) = l.find(name_of(want)) else {
+            assert false
+            return
+        }
+        assert l.rank(i) == (want.to_u64(), 300)
+        assert l.stands(i) >= 0.0 - 0.001 && l.stands(i) + l.rows[i].tall.to_f64() <= 800.001
+    }
+    assert go(s, mut l, .On, false, mut waits) == 0 && l.focus == .Some(name_of(300))
+    for want in 1..300u32 { assert go(s, mut l, .Back, false, mut waits) == 300 - want }
+    assert go(s, mut l, .Back, false, mut waits) == 0
+}
+
+test "by heads it goes from one to the next, each met once, the one that stays among them" {
+    let (s, l) = long_list()
+    l.come_to(.Some(name_of(5)))
+    let waits: u64 = 0
+    for k in 1..30u32 { assert go(s, mut l, .On, true, mut waits) == k * 10 + 1 }
+    assert go(s, mut l, .On, true, mut waits) == 0
+    for k in 1..30u32 { assert go(s, mut l, .Back, true, mut waits) == (29 - k) * 10 + 1 }
+}
+
+test "scrolling, and a better guess of what is above, change no row's number and no row's box" {
+    let (s, l) = long_list()
+    give(s, mut l, 100, 160, 1.0)
+    let _ = l.back_to(name_of(125), 0.0)
+    let was: Vec<(u64, f64)> = [(List.stop(4, l.rows[i].id), l.box(i).0) for i in 0..60u64]
+    let pane = l.pane()
+    l.scroll.to(l.scroll.x + 130.0)
+    assert std.f64.abs(l.pane() - pane + 130.0) < 0.001
+    let at = l.shown()
+    for i in 0..60u64 {
+        assert List.stop(4, l.rows[i].id) == was[i].0
+        // but for the head that stays, whose box is where it's seen
+        if at.head == .Some(i) { assert std.f64.abs(l.box(i).0 + l.pane() - (at.foot - l.rows[i].tall.to_f64())) < 0.001 } else { assert l.box(i).0 == was[i].1 }
+        assert l.by_stop(4, was[i].0) == .Some(i)
+    }
+    // the same row in another list is another stop, and no stop is 0 or over 56 bits
+    assert List.stop(4, name_of(9)) != List.stop(5, name_of(9))
+    for i in 0..2000u32 { assert List.stop(4, name_of(i)) > 0 && List.stop(4, name_of(i)) < 1 << 56 }
+}
+
+test "the row in focus holds still as rows come and go; if it goes, the next has its place, else the one before; back in one change it is the same stop" {
+    let (s, l) = long_list()
+    give(s, mut l, 0, 300, 1.0)
+    let _ = l.back_to(name_of(100), 0.0)
+    l.focus = .Some(name_of(104))
+    let was = seen(l, 104)
+    // twenty go from above it, some of them in view
+    let fewer = Store { rows: [r for r in s.rows if r.0 < 84 || r.0 > 103] }
+    give(fewer, mut l, 0, 280, 1.1)
+    assert l.focus == .Some(name_of(104)) && same(seen(l, 104), was)
+    // it goes itself
+    let without = Store { rows: [r for r in fewer.rows if r.0 != 104] }
+    give(without, mut l, 0, 279, 1.2)
+    assert l.focus == .Some(name_of(105))
+    // the last goes: the one before has it
+    l.focus = .Some(name_of(300))
+    let short = Store { rows: [r for r in without.rows if r.0 != 300] }
+    give(short, mut l, 0, 278, 1.3)
+    assert l.focus == .Some(name_of(299))
+    // a window that has only moved on takes no focus away
+    give(short, mut l, 100, 160, 1.4)
+    assert l.focus == .Some(name_of(299))
+    // all go, and the list has none to give: its heading or its words for nothing are the screen's
+    give(Store { rows: [] }, mut l, 0, 0, 1.5)
+    assert l.focus is .None
+}
+
+test "another question leaves a screen reader on no row, whether or not the one it was on is among the new; the same question leaves it be" {
+    let (s, l) = long_list()
+    give(s, mut l, 0, 300, 1.0)
+    let _ = l.back_to(name_of(200), 0.0)
+    for found in [true, false] {
+        l.focus = .Some(name_of(203))
+        give(s, mut l, 0, 300, 2.0, 1)
+        assert l.focus == .Some(name_of(203))
+        let some = Store { rows: [r for r in s.rows if r.0 < 50 || found && r.0 > 150] }
+        give(some, mut l, 0, some.rows.len(), 3.0, if found { 2 } else { 3 })
+        assert l.focus is .None && l.scroll.x == 0.0
+        // back to the first question for the next time round
+        give(s, mut l, 0, 300, 4.0, 1)
+    }
+}
+
+test "a row in focus that was left behind is come back to, and one that went meanwhile has given its place to the next, or to the last" {
+    let (s, l) = long_list()
+    let waits: u64 = 0
+    give(s, mut l, 0, 60, 1.0)
+    l.come_to(.Some(name_of(24)))
+    // the list is taken far away by a finger; then someone goes on from where they were
+    give(s, mut l, 200, 260, 2.0)
+    assert l.focus == .Some(name_of(24)) && l.next(.On) == .Wait(23)
+    assert go(s, mut l, .On, false, mut waits) == 25
+    // the same, but it was taken away while out of sight: they are on the one after it
+    give(s, mut l, 200, 260, 3.0)
+    let left = Store { rows: [r for r in s.rows if r.0 != 25] }
+    give(left, mut l, 200, 260, 3.5)
+    assert go(left, mut l, .On, false, mut waits) == 26 && l.focus == .Some(name_of(26))
+    // the last of all, taken away out of sight
+    give(left, mut l, 250, 299, 4.0)
+    l.come_to(.Some(name_of(300)))
+    give(left, mut l, 0, 40, 5.0)
+    let fewer = Store { rows: [r for r in left.rows if r.0 < 290] }
+    give(fewer, mut l, 0, 41, 5.5)
+    give(fewer, mut l, 240, 288, 6.0)
+    assert l.focus == .Some(name_of(289))
+    // gone in view, with nothing before it left in the window, which doesn't start at the top
+    give(fewer, mut l, 100, 140, 7.0)
+    l.come_to(.Some(l.rows[0].id))
+    let was = l.rows[1].id
+    let less = Store { rows: [r for r in fewer.rows if l.focus != .Some(name_of(r.0))] }
+    give(less, mut l, 100, 140, 7.5)
+    assert l.focus == .Some(was)
+    // from no row there is nowhere to go
+    l.come_to(.None)
+    assert l.next(.On) == .End
+}
+
+test "wherever windows land and whatever goes, going on from a row always comes to one that is there" (seed: u64, mut r: std.Tape) {
+    let (s, l) = long_list()
+    let waits: u64 = 0
+    l.come_to(.Some(name_of(1 + r.pick(40).to_u32())))
+    for round in 0..25 {
+        if r.pick(2) == 0 {
+            let left: Vec<(u32, f32, bool)> = []
+            for q in s.rows { if r.pick(12) > 0 { left.push(q) } }
+            s.rows = move left
+        }
+        let from = r.pick(s.rows.len())
+        give(s, mut l, from, from + 20 + r.pick(60), 1.0 + round.to_f64())
+        let to = go(s, mut l, if r.pick(3) == 0 { .Back } else { .On }, false, mut waits)
+        let there = to == 0
+        for q in s.rows { if q.0 == to { there = true } }
+        assert there
+        // and it is in the window, to be told of
+        if to > 0 { assert l.find(name_of(to)) is .Some(_) }
+    }
+}
+
+test "whatever rows go, a screen reader's place is always on a row that is there, for as long as there is one" (seed: u64, mut r: std.Tape) {
+    let (s, l) = long_list()
+    give(s, mut l, 0, 300, 1.0)
+    let at = 1 + r.pick(300).to_u32()
+    l.come_to(.Some(name_of(at)))
+    for round in 0..12 {
+        // from a few to nearly all of them
+        let most = r.pick(10)
+        let left: Vec<(u32, f32, bool)> = []
+        for q in s.rows { if r.pick(10) >= most { left.push(q) } }
+        s.rows = move left
+        give(s, mut l, 0, s.rows.len(), 1.0 + round.to_f64())
+        let there = false
+        for q in s.rows { if l.focus == .Some(name_of(q.0)) { there = true } }
+        assert there == (s.rows.len() > 0)
+    }
+}

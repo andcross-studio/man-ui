@@ -1,0 +1,124 @@
+name: Tests
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      mac: { type: boolean, description: "On a Mac too" }
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        # a Mac only for a release, or when asked: GitHub often has none for hours
+        include: ${{ fromJSON((github.ref_type == 'tag' || inputs.mac) && '[{"os":"ubuntu-24.04","host":"linux-x86_64"},{"os":"macos-15","host":"macos-arm64"}]' || '[{"os":"ubuntu-24.04","host":"linux-x86_64"}]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        run: |
+          version=$(cat .blood-version)
+          base=https://github.com/anomalyco/blood/releases/download/v$version
+          archive=blood-$version-${{ matrix.host }}.tar.gz
+          mkdir -p "$RUNNER_TEMP/blood" && cd "$RUNNER_TEMP/blood"
+          curl -fsSLO "$base/$archive" && curl -fsSLO "$base/SHA256SUMS.txt"
+          grep "  $archive\$" SHA256SUMS.txt | shasum -a 256 -c -
+          tar xzf "$archive" && echo "$PWD" >> "$GITHUB_PATH"
+      - run: blood check
+      - run: blood test
+
+  # The example: ten thousand postcards, built and drawn off the screen, on a machine without a GPU.
+  postcards:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        run: |
+          version=$(cat .blood-version)
+          base=https://github.com/anomalyco/blood/releases/download/v$version
+          archive=blood-$version-linux-x86_64.tar.gz
+          mkdir -p "$RUNNER_TEMP/blood" && cd "$RUNNER_TEMP/blood"
+          curl -fsSLO "$base/$archive" && curl -fsSLO "$base/SHA256SUMS.txt"
+          grep "  $archive\$" SHA256SUMS.txt | shasum -a 256 -c -
+          tar xzf "$archive" && echo "$PWD" >> "$GITHUB_PATH"
+      - name: Build
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang-19 libfreetype-dev libharfbuzz-dev libfontconfig-dev libxkbcommon-dev libwayland-dev libxcb1-dev libxcb-randr0-dev mesa-vulkan-drivers fonts-inter unzip
+          curl -fsSLO https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip
+          unzip -q wgpu-linux-x86_64-release.zip -d wgpu
+          git clone -q --depth 1 --branch v$(cat .blood-version) https://github.com/anomalyco/blood
+          W=$PWD/wgpu; cd example
+          export EXAMPLE_CFLAGS="-DUI_LINUX_HAS_WGPU=1 -I$W/include $(pkg-config --cflags freetype2 harfbuzz fontconfig)" EXAMPLE_LDFLAGS="-L$W/lib -Wl,-rpath,$W/lib"
+          BLOOD_CC=clang-19 BLOOD_SRC=../blood ./build.sh
+      - name: Draw
+        run: |
+          mkdir -p fonts; dpkg -L fonts-inter | grep -E 'Inter-(Regular|SemiBold)\.' || true
+          for f in Regular SemiBold; do cp "$(dpkg -L fonts-inter | grep -m1 "Inter-$f\.")" fonts/Inter-$f.ttf; done
+          FONTS=$PWD/fonts example/build/postcards --picture postcards.png
+          file postcards.png
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: postcards, path: postcards.png }
+
+  # The same on a Mac, through Metal. Only for a release, or when asked: GitHub often has no Mac for hours.
+  mac-example:
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        run: |
+          version=$(cat .blood-version)
+          base=https://github.com/anomalyco/blood/releases/download/v$version
+          archive=blood-$version-macos-arm64.tar.gz
+          mkdir -p "$RUNNER_TEMP/blood" && cd "$RUNNER_TEMP/blood"
+          curl -fsSLO "$base/$archive" && curl -fsSLO "$base/SHA256SUMS.txt"
+          grep "  $archive\$" SHA256SUMS.txt | shasum -a 256 -c -
+          tar xzf "$archive" && echo "$PWD" >> "$GITHUB_PATH"
+      - run: git clone -q --depth 1 --branch v$(cat .blood-version) https://github.com/anomalyco/blood && cd example && BLOOD_SRC=../blood ./build.sh
+      - run: |
+          curl -fsSLO https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip && unzip -q Inter-4.1.zip -d inter
+          FONTS=$PWD/inter/extras/ttf example/build/postcards --picture postcards.png && file postcards.png
+      - uses: actions/upload-artifact@v7
+        with: { name: postcards-mac, path: postcards.png }
+
+  # For a release: a new project from nothing, by the README's own commands, and a list made in it.
+  newcomer:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        run: |
+          version=$(cat .blood-version)
+          base=https://github.com/anomalyco/blood/releases/download/v$version
+          archive=blood-$version-linux-x86_64.tar.gz
+          mkdir -p "$RUNNER_TEMP/blood" && cd "$RUNNER_TEMP/blood"
+          curl -fsSLO "$base/$archive" && curl -fsSLO "$base/SHA256SUMS.txt"
+          grep "  $archive\$" SHA256SUMS.txt | shasum -a 256 -c -
+          tar xzf "$archive" && echo "$PWD" >> "$GITHUB_PATH"
+      - name: Add it to a new project, by the README's words
+        env:
+          # only needed while the repository is private
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf 'username=x-access-token\npassword=%s\n' "$GH_TOKEN" > "$RUNNER_TEMP/login"
+          git config --global credential.helper "!cat $RUNNER_TEMP/login; true"
+          sed -n '/^## Add it to your project/,/^```$/p' README.md | sed -n '/^```sh$/,/^```$/p' | grep -v '^```' > "$RUNNER_TEMP/steps.sh"
+          grep -q "man-ui@$GITHUB_REF_NAME " "$RUNNER_TEMP/steps.sh"
+          cd "$RUNNER_TEMP"; blood new page; cd page
+          set -x
+          . "$RUNNER_TEMP/steps.sh"
+          printf 'namespace page\n\npub fn main() -> u8 {\n    let l = man.List.new(600.0)\n    l.scroll.step(0.0)\n    let (from, end) = l.wants()\n    if end > from { 0 } else { 1 }\n}\n' > main.blood
+          blood build -o ../page-app
+          ../page-app
+          cat package.blood

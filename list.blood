@@ -1,0 +1,305 @@
+/// The one scrolling list. It knows where its rows stand and which one a finger means; a screen draws them. It is given a window of the
+/// rows, those in view and near it, and how many there are in all: the rest stand at a guessed height until they come. A row that heads
+/// a section stays at the top while its section passes under it, until the next pushes it away.
+///
+/// A row goes by an id of the app's own, made from what the row is, and never by its number. Rows come and go while a finger is down, and what
+/// it was on is still what it means. With it a row carries what it opens, in bytes that are only handed back. Whatever changes, what the
+/// reader sees stays where it is.
+namespace man
+
+/// Which row: two may open the same place, so that can't tell them apart.
+@derive(Copy, Eq)
+pub struct Id { hi: u64, lo: u64 }
+
+/// One row: how tall it is, whether it heads those after it, and where what it opens stands in the bytes given with it.
+@derive(Copy, Eq)
+pub struct Row { id: Id, tall: f32, head: bool = false, at: u32 = 0, len: u32 = 0 }
+
+pub struct List {
+    /// The window: its rows, what they open, and where each starts from the window's own top; `first` is the first one's number in the whole
+    /// list, which is `all` long.
+    rows: Vec<Row>
+    opens: std.bytes.Bytes
+    tops: Vec<f64>
+    first: u64 = 0
+    all: u64 = 0
+    /// What the rows are the answer to, as the app counts such things.
+    question: Option<u64> = Option.None
+    /// The rows being given, until `set` takes them.
+    next: Vec<Row>
+    next_opens: std.bytes.Bytes
+    /// How tall a row is taken to be until it comes: the mean of those that have.
+    guess: f64 = 60.0
+    met: u64 = 0
+    scroll: Scroll
+    hold: Hold = Hold.None
+    /// The row a finger landed on, and what it opened then.
+    held: Option<Id> = Option.None
+    opening: std.bytes.Bytes
+    /// How wide the rows are, and how wide what is behind one is: with none, rows can't be drawn aside.
+    wide: f64 = 0.0
+    behind: f64 = 0.0
+    /// The row a screen reader is on (`stops.blood`): it holds still as one under a finger does, and if it goes, a neighbour has its place.
+    focus: Option<Id> = Option.None
+    /// Its number in the whole list, when last seen.
+    focus_at: u64 = 0
+    /// The row drawn aside, and how far: one at a time.
+    swept: Option<Id> = Option.None
+    aside: Spring
+}
+
+/// The rows of the window that are in view, `from` up to `end`, by their place in it. `head` is the one that stays at the top, when it
+/// isn't in its own place, and `foot` how far down it reaches: the rows are cut there. `hole` is whether some in view haven't come.
+@derive(Copy)
+pub struct Shown { from: u64, end: u64, head: Option<u64>, foot: f64, hole: bool }
+
+pub fn List.new(view: f64) -> List { List { rows: [], opens: std.bytes.Bytes.new(), next: [], next_opens: std.bytes.Bytes.new(), tops: [0.0], scroll: Scroll { view }, opening: std.bytes.Bytes.new(), aside: Spring { duration: 0.3, ..Spring.still(0.0) } } }
+
+/// What row `i` of the window opens.
+pub fn List.place(s: List, i: u64) -> [u8] { s.opens.view_of()[s.rows[i].at.to_u64()..(s.rows[i].at + s.rows[i].len).to_u64()] }
+
+/// Where the window starts and ends down the list.
+fn List.above(s: List) -> f64 { s.first.to_f64() * s.guess }
+fn List.below(s: List) -> f64 { s.above() + s.tops[s.rows.len()] }
+
+pub fn List.length(s: List) -> f64 { s.below() + (s.all - s.first - s.rows.len()).to_f64() * s.guess }
+
+/// Where a row stands down the list, by its number in all of it: truly in the window, and as guessed outside it.
+fn List.top(s: List, i: u64) -> f64 {
+    let end = s.first + s.rows.len()
+    if i < s.first { i.to_f64() * s.guess } else if i <= end { s.above() + s.tops[i - s.first] } else { s.below() + (i - end).to_f64() * s.guess }
+}
+
+/// The number of the row at `y` down the list; past an end, the nearest. There must be one.
+fn List.at(s: List, y: f64) -> u64 {
+    if y < s.above() || s.rows.is_empty() && y < s.below() { return (clamp(y / s.guess, 0.0, (std.num.max<u64>(s.first, 1) - 1).to_f64())).to_u64() }
+    if y >= s.below() && s.first + s.rows.len() < s.all { return std.num.min<u64>(s.all - 1, s.first + s.rows.len() + ((y - s.below()) / s.guess).to_u64()) }
+    let lo: u64 = 0
+    let hi = s.rows.len()
+    let into = y - s.above()
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if s.tops[mid] <= into { lo = mid } else { hi = mid }
+    }
+    s.first + lo
+}
+
+/// Where a row is in the window, if it's there.
+pub fn List.find(s: List, id: Id) -> Option<u64> { found(s.rows.view_of(), id) }
+
+fn found(rows: [Row], id: Id) -> Option<u64> {
+    for i in 0..rows.len() { if rows[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// One row more of those `set` is about to take.
+pub fn List.add(mut s: List, id: Id, tall: f32, opens: [u8], head: bool = false) {
+    s.next.push(Row { id, tall, head, at: s.next_opens.len().to_u32(), len: opens.len().to_u32() })
+    s.next_opens.push_bytes(opens)
+}
+
+/// The window is the rows just added, from number `first` of `all`. Say so in every frame: the same as before is no work. They answer
+/// `question`, any number that is another for another search or filter; the answer to a new one is shown from its top. Else the row under a
+/// finger stays where it stands; or the first in view that is still there; and if none is, the same number is at the top. The room the lists
+/// have is kept, so a window like the last takes no memory.
+pub fn List.set(mut s: List, question: u64, first: u64, all: u64, t: f64) {
+    let rows = std.mem.take<Vec<Row>>(mut s.next)
+    let opens = std.mem.take<std.bytes.Bytes>(mut s.next_opens)
+    let anew = s.question is .Some(q) && q != question
+    if anew || s.question is .None || s.first != first || s.all != std.num.max<u64>(all, first + rows.len()) || s.rows != rows || s.opens.view_of() != opens.view_of() {
+        if anew {
+            s.hold = .None
+            s.held = .None
+            // where a screen reader goes then is the screen's to say, as with an empty list
+            s.focus = .None
+        }
+        s.take(first, all, rows, opens.view_of(), t)
+        if anew { s.scroll.to(0.0) }
+        s.question = .Some(question)
+    }
+    rows.clear()
+    opens.clear()
+    s.next = move rows
+    s.next_opens = move opens
+}
+
+fn List.take(mut s: List, first: u64, all: u64, rows: [Row], opens: [u8], t: f64) {
+    let x = s.scroll.x
+    // where something was, and its place among the new rows, or its number
+    let was: f64 = 0.0
+    let now: Option<u64> = .None
+    if s.hold is .Pressed { .. } {
+        if s.held is .Some(id) {
+            if s.find(id) is .Some(i) {
+                was = s.above() + s.tops[i]
+                now = found(rows, id)
+            }
+        }
+    }
+    if now is .None && s.focus is .Some(id) {
+        if s.find(id) is .Some(i) {
+            // out of view it doesn't hold what is in it
+            if s.stands(i) + s.rows[i].tall.to_f64() > 0.0 && s.stands(i) < s.scroll.view {
+                was = s.above() + s.tops[i]
+                now = found(rows, id)
+            }
+        }
+    }
+    s.pass_focus(first, all, rows)
+    let i = if s.rows.is_empty() || x < s.above() { 0 } else { std.num.min<u64>(s.at(x) - s.first, s.rows.len()) }
+    while now is .None && i < s.rows.len() && s.above() + s.tops[i] < x + s.scroll.view {
+        was = s.above() + s.tops[i]
+        now = found(rows, s.rows[i].id)
+        i += 1
+    }
+    let number: u64 = 0
+    if now is .None && s.all > 0 {
+        number = s.at(x)
+        was = s.top(number)
+    }
+    // the mean takes in the rows that hadn't come
+    let sum = s.guess * s.met.to_f64()
+    let end = s.first + s.rows.len()
+    for k in 0..rows.len() {
+        if first + k < s.first || first + k >= end {
+            sum += rows[k].tall.to_f64()
+            s.met += 1
+        }
+    }
+    if s.met > 0 { s.guess = std.f64.max(1.0, sum / s.met.to_f64()) }
+    let empty = s.all == 0
+    s.rows.clear()
+    s.tops.clear()
+    s.opens.clear()
+    s.opens.push_bytes(opens)
+    let y: f64 = 0.0
+    for r in rows {
+        s.rows.push(r)
+        s.tops.push(y)
+        y += r.tall.to_f64()
+    }
+    s.tops.push(y)
+    s.first = first
+    s.all = std.num.max<u64>(all, first + rows.len())
+    s.place_focus()
+    // a row that has gone takes its place aside with it: should it come back, it comes back whole
+    if s.swept is .Some(id) {
+        if s.find(id) is .None {
+            s.swept = .None
+            s.aside = Spring { x: 0.0, v: 0.0, to: 0.0, ..s.aside }
+            if s.hold is .Swiping { .. } { s.hold = .None }
+        }
+    }
+    let to = if now is .Some(k) { s.above() + s.tops[k] } else { s.top(std.num.min<u64>(number, s.all)) }
+    s.moved(if empty { 0.0 } else { to - was }, t)
+}
+
+/// A row turned out to be `tall`. One that starts above the view grows upward.
+pub fn List.put(mut s: List, id: Id, tall: f32, t: f64) {
+    let .Some(i) = s.find(id) else { return }
+    let by = (tall - s.rows[i].tall).to_f64()
+    if by == 0.0 { return }
+    s.rows[i].tall = tall
+    for k in i + 1..s.tops.len() { s.tops[k] += by }
+    s.moved(if s.above() + s.tops[i] < s.scroll.x { by } else { 0.0 }, t)
+}
+
+/// What shows is `by` further down the list than it was, and the list's length may be another.
+fn List.moved(mut s: List, by: f64, t: f64) {
+    if by != 0.0 { s.scroll.shift(by) }
+    s.scroll.limit(std.f64.max(0.0, s.length() - s.scroll.view), t)
+}
+
+/// The view is this tall now.
+pub fn List.room(mut s: List, view: f64, t: f64) {
+    s.scroll.view = view
+    s.moved(0.0, t)
+}
+
+/// How far ahead of a moving list its rows are asked for, in seconds: as long as an answer may take to come.
+const AHEAD: f64 = 0.4
+
+/// The row to count from when asking for rows, and its number: the one under a finger, or the first in view. During a throw there is none, and
+/// the numbers count from the list's top.
+pub fn List.stays(s: List) -> Option<(Id, u64)> {
+    if s.scroll.glide is .Coast { .. } { return .None }
+    if s.held is .Some(id) && s.hold is .Pressed { .. } { if s.find(id) is .Some(i) { return .Some((id, s.first + i)) } }
+    let at = s.shown()
+    if at.from < at.end { .Some((s.rows[at.from].id, s.first + at.from)) } else { .None }
+}
+
+/// Which rows to have, by number, from the first up to the end: those in view, a view either side, and those a moving list is about to
+/// pass, on to where it will rest. An empty list wants a screenful, whether there are any or not. A list at rest
+/// wants the same in every frame.
+pub fn List.wants(s: List) -> (u64, u64) {
+    // nothing yet, or nothing now: a screenful and one more, so that whatever there is comes in the first answer
+    if s.all == 0 { return (0, (2.0 * s.scroll.view / s.guess).to_u64() + 1) }
+    let x = clamp(s.scroll.x, 0.0, s.scroll.max)
+    let to = match s.scroll.glide {
+        .Coast { x: from, v, .. } => {
+            let rest = from + v * TAU
+            if s.scroll.v > 0.0 { std.f64.min(rest, x + s.scroll.v * AHEAD) } else { std.f64.max(rest, x + s.scroll.v * AHEAD) }
+        }
+        .Back(k) => k.to
+        .Held { .. } => x + clamp(s.scroll.v, 0.0 - 6000.0, 6000.0) * AHEAD
+        .Rest => x
+    }
+    let far = clamp(to, 0.0, s.scroll.max)
+    let from = s.at(std.f64.min(x, far) - s.scroll.view)
+    let end = s.at(std.f64.max(x, far) + 2.0 * s.scroll.view) + 1
+    // and the row a screen reader is on, with one either side, unless the list has been taken far from it
+    if s.focus is .Some(id) {
+        if s.find(id) is .Some(i) {
+            if std.f64.abs(s.stands(i)) < 4.0 * s.scroll.view {
+                let n = s.first + i
+                from = std.num.min<u64>(from, if n > 0 { n - 1 } else { 0 })
+                end = std.num.max<u64>(end, std.num.min<u64>(s.all, n + 2))
+            }
+        }
+    }
+    (from, end)
+}
+
+/// What is in view, once the scroll has been stepped to this frame's time.
+pub fn List.shown(s: List) -> Shown {
+    let x = s.scroll.x
+    let n = s.rows.len()
+    let end = s.first + n
+    let hole = s.first > 0 && x < s.above() || end < s.all && x + s.scroll.view > s.below()
+    if n == 0 || x + s.scroll.view <= s.above() || x >= s.below() && end < s.all { return Shown { from: 0, end: 0, head: .None, foot: 0.0, hole } }
+    let from = std.num.max<u64>(s.at(x), s.first) - s.first
+    let last = std.num.min<u64>(s.at(x + s.scroll.view), end - 1) - s.first
+    let i = from
+    while i > 0 && !s.rows[i].head { i -= 1 }
+    if !s.rows[i].head || s.stands(i) >= 0.0 { return Shown { from, end: last + 1, head: .None, foot: 0.0, hole } }
+    // the next head pushes it out
+    let foot = s.rows[i].tall.to_f64()
+    let k = i + 1
+    while k < n && s.stands(k) < foot {
+        if s.rows[k].head { foot = s.stands(k) }
+        k += 1
+    }
+    Shown { from, end: last + 1, head: .Some(i), foot, hole }
+}
+
+/// How far down the view row `i` of the window stands. The head that stays stands at `foot` less its height.
+pub fn List.stands(s: List, i: u64) -> f64 { s.above() + s.tops[i] - s.scroll.x }
+
+/// Comes back to a kept place: a row of the window, `down` points of it already past the top. Kept so, and not as how far the list was
+/// scrolled, it holds whatever came or went above. False if the row isn't here.
+pub fn List.back_to(mut s: List, id: Id, down: f64) -> bool {
+    let .Some(i) = s.find(id) else { return false }
+    s.scroll.to(s.above() + s.tops[i] + clamp(down, 0.0, s.rows[i].tall.to_f64()))
+    true
+}
+
+/// Goes just far enough that a row of the window shows whole, clear of the head over it: for the keys and a screen reader.
+pub fn List.reveal(mut s: List, id: Id) {
+    let .Some(i) = s.find(id) else { return }
+    let k = i
+    while k > 0 && !s.rows[k].head { k -= 1 }
+    let over = if k < i && s.rows[k].head { s.rows[k].tall.to_f64() } else { 0.0 }
+    let top = s.above() + s.tops[i] - over
+    let foot = s.above() + s.tops[i + 1] - s.scroll.view
+    if top < s.scroll.x || foot > top { s.scroll.to(top) } else if foot > s.scroll.x { s.scroll.to(foot) }
+}

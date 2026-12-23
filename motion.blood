@@ -1,0 +1,245 @@
+/// Movement as functions of time: where a thing is depends on when you ask, never on how many frames were drawn.
+namespace man
+
+/// A spring from `x` at speed `v`, begun at `t0`, coming to rest at `to`. `duration` and `bounce` mean what they do in Apple's
+/// published springs.
+@derive(Copy)
+pub struct Spring { x: f64, v: f64, to: f64, t0: f64, duration: f64, bounce: f64 }
+
+@derive(Copy)
+pub struct Pose { x: f64, v: f64 }
+
+pub fn Spring.still(x: f64) -> Spring { Spring { x, v: 0.0, to: x, t0: 0.0, duration: 0.2, bounce: 0.0 } }
+
+pub fn Spring.at(s: Spring, t: f64) -> Pose {
+    let dt = std.f64.max(0.0, t - s.t0)
+    let w = 6.283185307179586 / s.duration
+    let d = s.x - s.to
+    if s.bounce <= 0.0 {
+        let e = std.f64.exp(0.0 - w * dt)
+        let c = s.v + w * d
+        return Pose { x: s.to + (d + c * dt) * e, v: (c - w * (d + c * dt)) * e }
+    }
+    let z = 1.0 - s.bounce
+    let q = w * std.f64.sqrt(1.0 - z * z)
+    let e = std.f64.exp(0.0 - z * w * dt)
+    let c = (s.v + z * w * d) / q
+    let sn = std.f64.sin(q * dt)
+    let cs = std.f64.cos(q * dt)
+    Pose { x: s.to + (d * cs + c * sn) * e, v: ((c * q - z * w * d) * cs - (d * q + z * w * c) * sn) * e }
+}
+
+/// Turns the spring toward `to` from wherever it is.
+pub fn Spring.turn(mut s: Spring, to: f64, t: f64) {
+    if s.to == to { return }
+    let p = s.at(t)
+    s = Spring { x: p.x, v: p.v, to, t0: t, ..s }
+}
+
+pub fn Spring.done(s: Spring, t: f64) -> bool { t - s.t0 > s.duration * 2.5 || s.x == s.to && s.v == 0.0 }
+
+/// Two springs to begin with: one for a thing that settles where it was let go (stiffness 450, damping 40), and one for a thing that comes back
+/// from past an end (196, 28).
+pub const SETTLE: Spring = Spring { x: 0.0, v: 0.0, to: 0.0, t0: 0.0, duration: 0.29619, bounce: 0.05719 }
+pub const BAND: Spring = Spring { x: 0.0, v: 0.0, to: 0.0, t0: 0.0, duration: 0.4488, bounce: 0.0 }
+/// Slower than this (points a second) a coast is over.
+const CREEP: f64 = 12.0
+
+/// A thing let go: it coasts as a page does, slowing by `k`, until a spring brings it to rest at `to`.
+@derive(Copy)
+pub struct Throw { x: f64, v: f64, k: f64, t0: f64, until: f64, then: Spring, to: f64 }
+
+pub fn Throw.spring(x: f64, v: f64, to: f64, t: f64, feel: Spring = SETTLE) -> Throw {
+    Throw { x, v, k: 1.0, t0: t, until: t, then: Spring { x, v, to, t0: t, ..feel }, to }
+}
+
+pub fn Throw.still(x: f64) -> Throw { Throw.spring(x, 0.0, x, 0.0) }
+
+/// Let go at speed `v` between two ends: it rests on the whole point where its speed runs out, or just at `end`, or it
+/// springs back from the end it meets.
+pub fn Throw.coast(x: f64, v: f64, t: f64, lo: f64, hi: f64, end: Option<f64> = .None) -> Throw {
+    if x < lo || x > hi { return Throw.spring(x, v, clamp(x, lo, hi), t, BAND) }
+    let k = if end is .Some(e) { std.f64.max(0.5, v / (e - x)) } else { 1.0 / TAU }
+    let free = x + v / k
+    let edge = clamp(free, lo, hi)
+    let met = 1.0 - if v == 0.0 { 0.0 } else { (edge - x) * k / v }
+    // an end it would only creep up to is where it rests, like any other place
+    if std.f64.abs(free - edge) > 0.001 && met * std.f64.abs(v) > CREEP {
+        let left = met
+        let until = t - std.f64.ln(left) / k
+        return Throw { x, v, k, t0: t, until, then: Spring { x: edge, v: v * left, to: edge, t0: until, ..BAND }, to: edge }
+    }
+    let left = if std.f64.abs(v) > CREEP { CREEP / std.f64.abs(v) } else { 1.0 }
+    let until = t - std.f64.ln(left) / k
+    let at = x + v / k * (1.0 - left)
+    let to = if end is .Some(e) { e } else if free != edge { edge } else { std.f64.round(at) }
+    Throw { x, v, k, t0: t, until, then: Spring { x: at, v: v * left, to, t0: until, ..SETTLE }, to }
+}
+
+pub fn Throw.at(s: Throw, t: f64) -> Pose {
+    if t >= s.until { return s.then.at(t) }
+    let e = std.f64.exp(0.0 - s.k * std.f64.max(0.0, t - s.t0))
+    Pose { x: s.x + s.v / s.k * (1.0 - e), v: s.v * e }
+}
+
+pub fn Throw.turn(mut s: Throw, to: f64, t: f64) {
+    if s.to == to { return }
+    let p = s.at(t)
+    s = Throw.spring(p.x, p.v, to, t)
+}
+
+pub fn Throw.done(s: Throw, t: f64) -> bool { t >= s.until && s.then.done(t) }
+
+/// A finger's last few places, for the speed it lets go with: its movement over the last 80 ms, and none once it has stood
+/// still for 50.
+@derive(Copy)
+pub struct Track { at: [(f64, f64); 12], n: u64 }
+
+pub fn Track.new() -> Track { Track { at: [(0.0, 0.0); 12], n: 0 } }
+
+pub fn Track.add(mut s: Track, y: f64, t: f64) {
+    if s.n == 12 {
+        for i in 1..12u64 { s.at[i - 1] = s.at[i] }
+        s.n = 11
+    }
+    s.at[s.n] = (t, y)
+    s.n += 1
+}
+
+pub fn Track.speed(s: Track, t: f64) -> f64 {
+    if s.n == 0 { return 0.0 }
+    let last = s.at[s.n - 1]
+    if t - last.0 > 0.05 { return 0.0 }
+    for i in 0..s.n {
+        let first = s.at[i]
+        if last.0 - first.0 <= 0.08 { return if last.0 - first.0 > 0.004 { clamp((last.1 - first.1) / (last.0 - first.0), -6000.0, 6000.0) } else { 0.0 } }
+    }
+    0.0
+}
+
+/// A page keeps 0.998 of its speed each millisecond, the rate iOS publishes as its normal one: here as a time constant. And the widely known
+/// rubber band.
+pub const TAU: f64 = 0.4995
+const RUBBER: f64 = 0.55
+/// Slower than this (points a second) a lift stops the page.
+const STOP: f64 = 20.0
+/// The most speed an edge takes on: a wild flick bounces, it doesn't throw the page off the screen.
+const BOUNCE: f64 = 5000.0
+
+@derive(Copy)
+pub enum Glide {
+    Rest
+    /// Under the finger: the offset it was taken at, and where the finger was.
+    Held { x: f64, y: f64 }
+    Coast { x: f64, v: f64, t0: f64 }
+    Back(Spring)
+}
+
+/// The page's offset, in points.
+@derive(Copy)
+pub struct Scroll { x: f64 = 0.0, v: f64 = 0.0, glide: Glide = Glide.Rest, max: f64 = 0.0, view: f64 = 1.0, y: f64 = 0.0, t: f64 = 0.0 }
+
+fn clamp(x: f64, lo: f64, hi: f64) -> f64 { std.f64.min(hi, std.f64.max(lo, x)) }
+
+/// How far past the edge the page shows when the finger has pulled it `d` past.
+fn rubber(d: f64, view: f64) -> f64 { (1.0 - 1.0 / (d * RUBBER / view + 1.0)) * view }
+
+/// The pull that shows `r` past the edge: `rubber` undone, so a page caught mid-bounce doesn't jump.
+fn unrubber(r: f64, view: f64) -> f64 { (1.0 / (1.0 - std.f64.min(r / view, 0.99)) - 1.0) * view / RUBBER }
+
+pub fn Scroll.moving(s: Scroll) -> bool { !(s.glide is .Rest | .Held { .. }) }
+
+pub fn Scroll.grab(mut s: Scroll, y: f64, t: f64) {
+    let raw = if s.x < 0.0 { 0.0 - unrubber(0.0 - s.x, s.view) } else if s.x > s.max { s.max + unrubber(s.x - s.max, s.view) } else { s.x }
+    s = Scroll { v: 0.0, glide: .Held { x: raw, y }, y, t, ..s }
+}
+
+pub fn Scroll.drag(mut s: Scroll, y: f64, t: f64) {
+    if s.glide is .Held { x, y: from } {
+        let raw = x + from - y
+        s.x = if raw < 0.0 { 0.0 - rubber(0.0 - raw, s.view) } else if raw > s.max { s.max + rubber(raw - s.max, s.view) } else { raw }
+        let dt = t - s.t
+        if dt > 0.0005 {
+            // recent movement counts most, as the finger's last few samples do on iOS
+            let k = 1.0 - std.f64.exp(0.0 - dt / 0.018)
+            s.v += ((s.y - y) / dt - s.v) * k
+            s.y = y
+            s.t = t
+        }
+    }
+}
+
+pub fn Scroll.release(mut s: Scroll, t: f64) {
+    if !(s.glide is .Held { .. }) { return }
+    // a finger that paused before lifting lets go of a still page
+    let v = if t - s.t > 0.06 { 0.0 } else { s.v }
+    if s.x < 0.0 || s.x > s.max {
+        s.glide = .Back(home(s, v, t))
+    } else if std.f64.abs(v) < STOP {
+        s.v = 0.0
+        s.glide = .Rest
+    } else {
+        s.glide = .Coast { x: s.x, v, t0: t }
+    }
+}
+
+/// A finger lifts at `at`; one that is `lost` lets go where it last was, as the place its end is told at means nothing. The time it
+/// has stood still counts either way.
+pub fn Scroll.lift(mut s: Scroll, lost: bool, at: f64, t: f64) {
+    s.drag(if lost { s.y } else { at }, t)
+    s.release(t)
+}
+
+fn home(s: Scroll, v: f64, t: f64) -> Spring {
+    Spring { x: s.x, v: clamp(v, 0.0 - BOUNCE, BOUNCE), to: clamp(s.x, 0.0, s.max), t0: t, duration: 0.55, bounce: 0.0 }
+}
+
+/// The content's length changed: a page left past its new end comes back to it.
+pub fn Scroll.limit(mut s: Scroll, max: f64, t: f64) {
+    if s.max == max { return }
+    s.max = max
+    // one already on its way back to the old end has a new one to come back to
+    if s.x > max && !(s.glide is .Held { .. }) { s.glide = .Back(home(s, if s.glide is .Back(_) { s.v } else { 0.0 }, t)) }
+}
+
+pub fn Scroll.to(mut s: Scroll, x: f64) { s = Scroll { x: clamp(x, 0.0, s.max), v: 0.0, glide: .Rest, ..s } }
+
+/// The content above grew by `by`: the page moves with it, whatever it was doing, so nothing on the screen does.
+pub fn Scroll.shift(mut s: Scroll, by: f64) {
+    s.x += by
+    s.glide = match s.glide {
+        .Rest => .Rest
+        .Held { x, y } => .Held { x: x + by, y }
+        .Coast { x, v, t0 } => .Coast { x: x + by, v, t0 }
+        .Back(k) => .Back(Spring { x: k.x + by, to: k.to + by, ..k })
+    }
+}
+
+pub fn Scroll.step(mut s: Scroll, t: f64) {
+    match s.glide {
+        .Rest | .Held { .. } => {}
+        .Coast { x, v, t0 } => {
+            let e = std.f64.exp(0.0 - std.f64.max(0.0, t - t0) / TAU)
+            s.x = x + v * TAU * (1.0 - e)
+            s.v = v * e
+            if s.x < 0.0 || s.x > s.max {
+                // the edge is met at speed: the spring takes over from the edge itself
+                s.x = clamp(s.x, 0.0, s.max)
+                s.glide = .Back(home(s, s.v, t))
+            } else if std.f64.abs(s.v) * TAU < 0.15 {
+                s.v = 0.0
+                s.glide = .Rest
+            }
+        }
+        .Back(spring) => {
+            let p = spring.at(t)
+            s.x = p.x
+            s.v = p.v
+            if std.f64.abs(p.x - spring.to) < 0.15 && std.f64.abs(p.v) < 4.0 {
+                s.x = spring.to
+                s.v = 0.0
+                s.glide = .Rest
+            }
+        }
+    }
+}

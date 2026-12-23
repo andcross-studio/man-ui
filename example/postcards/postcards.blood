@@ -1,0 +1,250 @@
+/// Ten thousand made-up postcards in a list. Man UI has the behaviour; what is drawn, and in which colours, is all here.
+namespace postcards
+
+pub extern service Host {
+    fn present(host: u64, boxes: [Box], words: [Words], text: [u8]) = "cards_present"
+    /// What a screen reader would say of a row, and the one number it knows it by.
+    fn say(host: u64, stop: u64, text: [u8], heading: bool, place: u64, of: u64, focus: bool) = "cards_say"
+}
+
+// ---------- drawing: Blood's own two instance formats (pkg/ui/gpu/abi.blood, MIT), as its renderer reads them
+
+@repr(C, nopad) @derive(Copy)
+pub struct Box {
+    rect: simd<f32, 4>, clip: simd<f32, 4>, kind: u32, flags: u32
+    radii: simd<f16, 4>, border: simd<f16, 4>, fill: simd<f16, 4>, edge: simd<f16, 4>, shadow: simd<f16, 4>
+}
+
+@repr(C, nopad) @derive(Copy)
+pub struct Words {
+    rect: simd<f32, 4>, clip: simd<f32, 4>, at: u32, len: u32, size: u16, face: u8, align: u8, rgba: [u8; 4], shift: simd<f32, 2>, loose: f32, fade: f32
+}
+
+pub struct Paper { boxes: Vec<Box>, words: Vec<Words>, text: std.bytes.Bytes, over: bool }
+
+fn light(byte: u32) -> f16 {
+    let c = byte.to_f64() / 255.0
+    (if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }).to_f16()
+}
+fn halves(a: f16) -> simd<f16, 4> { std.simd.f16x4.from_array([a, a, a, a]) }
+
+/// A box, or, `thick`, its edge alone.
+fn Paper.box(mut p: Paper, x: f32, y: f32, w: f32, h: f32, rgb: u32, round: f32 = 0.0, thick: f32 = 0.0) {
+    if w <= 0.0 || h <= 0.0 { return }
+    let ink = std.simd.f16x4.from_array([light(rgb >> 16 & 255), light(rgb >> 8 & 255), light(rgb & 255), 1.0])
+    p.boxes.push(Box {
+        rect: std.simd.f32x4.from_array([x, y, w, h]), clip: std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0]), kind: 0, flags: if p.over { 4 } else { 0 }
+        radii: halves(round.to_f16()), border: halves(thick.to_f16()), fill: if thick > 0.0 { halves(0.0) } else { ink }, edge: if thick > 0.0 { ink } else { halves(0.0) }, shadow: halves(0.0)
+    })
+}
+
+fn Paper.put(mut p: Paper, x: f32, y: f32, w: f32, h: f32, s: str, size: f32, rgb: u32, bold: bool = false, middle: bool = false) {
+    if s.len() == 0 { return }
+    p.words.push(Words {
+        rect: std.simd.f32x4.from_array([x, y, w, h]), clip: std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0]), at: p.text.len().to_u32(), len: s.len().to_u32()
+        size: (size * 16.0).to_u16(), face: if bold { 17 } else { 16 }, align: (if middle { 1 } else { 0 }) | if p.over { 128 } else { 0 }
+        rgba: [(rgb >> 16).to_u8(), (rgb >> 8 & 255).to_u8(), (rgb & 255).to_u8(), 255], shift: std.simd.f32x2.from_array([0.0, 0.0]), loose: 0.0, fade: 0.0
+    })
+    p.text.push_str(s)
+}
+
+// ---------- the postcards. Each is a number, for good, and everything about it is made from that
+
+const WHAT: [str; 11] = ["A yellow kite", "Two boats at anchor", "The bakery at dawn", "A very small horse", "Rain on the square", "The lighthouse stairs", "Plums on a blue plate", "A band in the park", "The last tram home", "Snow, seen from a train", "Somebody else's garden"]
+const WHO: [str; 7] = ["from Ada", "from Jo and Sam", "not signed", "from next door", "from Uncle Bo", "from the twins", "from Mei"]
+
+const TOP: f64 = 96.0
+const CARDS: u64 = 1
+const UNDO: u64 = 7
+
+fn heads(card: u32) -> bool { card % 25 == 0 }
+fn tall(card: u32) -> f32 { if heads(card) { 36.0 } else if card % 3 == 1 { 72.0 } else { 52.0 } }
+fn title(card: u32) -> str { if heads(card) { "Box ${card / 25 + 1}" } else { WHAT[(card * 7 % 11).to_u64()].clone() } }
+
+pub struct App {
+    cards: Vec<u32>
+    list: man.List
+    notice: man.Notice
+    /// The last one taken away, and where it was.
+    gone: Option<(u64, u32)>
+    paper: Paper
+    w: f64, h: f64
+    /// A move by key that waits for its row to come.
+    going: Option<man.Way>
+}
+
+fn App.button(a: App) -> (f64, f64, f64, f64) { (a.w - 112.0, a.h - 66.0, 88.0, 44.0) }
+fn App.on_button(a: App, x: f64, y: f64) -> Option<man.Part> {
+    let (bx, by, bw, bh) = a.button()
+    if a.notice.up() is .None || y < by || y > by + bh { .None } else if x >= bx && x <= bx + bw { .Some(.Button) } else if x > 16.0 { .Some(.Words) } else { .None }
+}
+
+/// Gives the list the rows it wants. Said in every frame: the same as before is no work.
+fn App.feed(mut a: App, t: f64) {
+    let (from, end) = a.list.wants()
+    let first = std.num.min<u64>(from, a.cards.len())
+    for i in first..std.num.min<u64>(end, a.cards.len()) {
+        let card = a.cards[i]
+        a.list.add(man.Id { hi: 0, lo: card.to_u64() + 1 }, tall(card), b"", heads(card))
+    }
+    a.list.set(1, first, a.cards.len(), t)
+}
+
+fn App.remove(mut a: App, t: f64) {
+    let .Some(id) = a.list.held else { return }
+    let .Some(i) = a.cards.find_index { c => c.to_u64() + 1 == id.lo } else { return }
+    a.gone = .Some((i, a.cards[i]))
+    let _ = a.cards.remove(i) catch { std.NotFound { .. } => 0 }
+    a.notice.tell(UNDO, t)
+}
+
+fn App.undo(mut a: App) {
+    if a.gone is .Some(g) { a.cards.insert(std.num.min<u64>(g.0, a.cards.len()), g.1) catch { std.NotFound { .. } => {} } }
+    a.gone = .None
+}
+
+/// Goes on from the row in focus, if its neighbour is here.
+fn App.walk(mut a: App) {
+    let .Some(way) = a.going else { return }
+    a.going = .None
+    if a.list.focus is .None {
+        let at = a.list.shown()
+        if at.from < at.end { a.list.come_to(.Some(a.list.rows[at.from].id)) }
+        return
+    }
+    match a.list.next(way) {
+        .Row(i) => a.list.come_to(.Some(a.list.rows[i].id))
+        .End => {}
+        .Wait(n) => {
+            a.list.toward(n)
+            a.going = .Some(way)
+        }
+    }
+}
+
+fn App.draw(mut a: App, t: f64) {
+    let p = Paper { boxes: std.mem.take<Vec<Box>>(mut a.paper.boxes), words: std.mem.take<Vec<Words>>(mut a.paper.words), text: std.mem.take<std.bytes.Bytes>(mut a.paper.text), over: false }
+    p.boxes.clear()
+    p.words.clear()
+    p.text.clear()
+    let w = a.w.to_f32()
+    let h = a.h.to_f32()
+    p.box(0.0, 0.0, w, h, 0xFBFAF7)
+    let at = a.list.shown()
+    for i in at.from..at.end {
+        if at.head == .Some(i) { continue }
+        let card = (a.list.rows[i].id.lo - 1).to_u32()
+        let y = (TOP + a.list.stands(i)).to_f32()
+        let x = a.list.shifted(i, t).to_f32()
+        if heads(card) { p.put(20.0, y + 6.0, w - 40.0, 30.0, title(card), 13.0, 0x6B6459, true) } else {
+            if x < 0.0 {
+                p.box(w + x, y, 0.0 - x, tall(card), 0xB3402E)
+                p.put(w + x, y, 0.0 - x, tall(card), "Remove", 15.0, 0xFFFFFF, true, true)
+            }
+            p.put(20.0 + x, y + 9.0, w - 60.0, 30.0, title(card), 17.0, 0x24211C)
+            if card % 3 == 1 { p.put(20.0 + x, y + 38.0, w - 60.0, 22.0, WHO[(card % 7).to_u64()], 14.0, 0x6B6459) }
+            p.box(20.0 + x, y + tall(card) - 0.5, w - 20.0, 0.5, 0xDCD6CA)
+        }
+        if a.list.focus == .Some(a.list.rows[i].id) { p.box(8.0, y + 3.0, w - 16.0, tall(card) - 6.0, 0x2C5FA8, 9.0, 2.0) }
+    }
+    // the bar, as far down as the rows in view are
+    let room = a.h - TOP - 12.0
+    let long = std.f64.max(36.0, room * a.list.scroll.view / std.f64.max(1.0, a.list.length()))
+    if a.list.scroll.max > 0.0 { p.box(w - 7.0, (TOP + 6.0 + (room - long) * man.clamp(a.list.scroll.x / a.list.scroll.max, 0.0, 1.0)).to_f32(), 4.0, long.to_f32(), 0xB9B1A3, 2.0) }
+    // over the rows
+    p.over = true
+    p.box(0.0, 0.0, w, TOP.to_f32(), 0xFBFAF7)
+    p.put(20.0, 40.0, w - 40.0, 46.0, "Postcards", 28.0, 0x24211C, true)
+    if at.head is .Some(i) {
+        let y = (TOP + at.foot).to_f32() - 36.0
+        // cut at the title's foot as the next one pushes it out
+        let cut = std.f32.max(y, TOP.to_f32())
+        p.box(0.0, cut, w, y + 36.0 - cut, 0xF1EDE4)
+        if y + 14.0 > TOP.to_f32() { p.put(20.0, y + 3.0, w - 40.0, 30.0, title((a.list.rows[i].id.lo - 1).to_u32()), 13.0, 0x6B6459, true) }
+        p.box(0.0, 0.0, w, 0.0, 0xFBFAF7)
+    }
+    let show = a.notice.shown(t).to_f32()
+    if show > 0.0 {
+        let down = (1.0 - show) * 90.0
+        p.box(16.0, h - 72.0 + down, w - 32.0, 56.0, 0x24211C, 14.0)
+        p.put(34.0, h - 66.0 + down, w - 180.0, 44.0, "Removed", 16.0, 0xFBFAF7)
+        p.put(w - 112.0, h - 66.0 + down, 88.0, 44.0, "Undo", 16.0, 0xF2C14E, true, true)
+    }
+    a.paper = move p
+}
+
+// ---------- what a host calls. Times are seconds on any clock that only goes forward
+
+@export("cards_open")
+pub fn cards_open(w: f64, h: f64) -> u64 {
+    let a = App { cards: [i.to_u32() for i in 0..10000u64], list: man.List.new(h - TOP), notice: man.Notice.new(), gone: .None, paper: Paper { boxes: [], words: [], text: std.bytes.Bytes.new(), over: false }, w, h, going: .None }
+    a.list.behind = 96.0
+    std.hot.box_new<App>(move a)
+}
+
+/// `phase` is 0 as a finger or a button goes down, 1 as it moves, 2 as it lifts, 3 if the system takes it away.
+@export("cards_touch")
+pub fn cards_touch(app: u64, phase: u32, x: f64, y: f64, t: f64) {
+    let .Some(a) = std.hot.try_box_take<App>(app) else { return }
+    defer { std.hot.box_put<App>(app, move a) }
+    a.list.come_to(.None)
+    let on = a.on_button(x, y)
+    if phase == 0 {
+        a.notice.down(on)
+        if on is .None && y >= TOP { a.list.down(x, y - TOP, t) }
+    } else if a.notice.held is .Some(_) {
+        if phase > 1 { if a.notice.lift(on, phase == 3, t) is .Some(_) { a.undo() } }
+    } else if phase == 1 { a.list.drag(x, y - TOP, t) } else if a.list.up(x, y - TOP, t, phase == 3) == .Act { a.remove(t) }
+}
+
+/// A wheel or a trackpad, in points.
+@export("cards_wheel")
+pub fn cards_wheel(app: u64, by: f64) {
+    let .Some(a) = std.hot.try_box_take<App>(app) else { return }
+    defer { std.hot.box_put<App>(app, move a) }
+    a.list.wheel(by)
+}
+
+/// Moves on to the next stop, or back to the one before.
+@export("cards_walk")
+pub fn cards_walk(app: u64, on: bool) {
+    let .Some(a) = std.hot.try_box_take<App>(app) else { return }
+    defer { std.hot.box_put<App>(app, move a) }
+    a.going = .Some(if on { .On } else { .Back })
+}
+
+/// Draws the frame for the time `t`, `w` by `h`. Gives how many seconds until another is needed: 0 for at once, below 0 for never.
+@export("cards_frame")
+pub fn cards_frame(app: u64, host: u64, w: f64, h: f64, t: f64) -> f64 needs { Host } {
+    let .Some(a) = std.hot.try_box_take<App>(app) else { return -1.0 }
+    defer { std.hot.box_put<App>(app, move a) }
+    if h != a.h { a.list.room(h - TOP, t) }
+    a.w = w
+    a.h = h
+    a.list.wide = w
+    a.notice.step(t)
+    a.list.scroll.step(t)
+    a.feed(t)
+    a.walk()
+    a.draw(t)
+    Host.present(host, a.paper.boxes, a.paper.words, a.paper.text.view_of())
+    if a.list.awake(t) || a.going is .Some(_) { return 0.0 }
+    if a.notice.wakes(t) is .Some(at) { at - t } else { -1.0 }
+}
+
+/// Says the rows in view as a screen reader would come to them.
+@export("cards_stops")
+pub fn cards_stops(app: u64, host: u64) needs { Host } {
+    let .Some(a) = std.hot.try_box_take<App>(app) else { return }
+    defer { std.hot.box_put<App>(app, move a) }
+    let at = a.list.shown()
+    for i in at.from..at.end {
+        let id = a.list.rows[i].id
+        let card = (id.lo - 1).to_u32()
+        let (place, of) = a.list.rank(i)
+        Host.say(host, man.List.stop(CARDS, id), std.bytes.of_str(title(card)), heads(card), place, of, a.list.focus == .Some(id))
+    }
+}
+
+@export("cards_close")
+pub fn cards_close(app: u64) -> bool { std.hot.try_box_drop<App>(app) }

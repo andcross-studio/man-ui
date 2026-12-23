@@ -1,0 +1,2 @@
+/// Man UI: lists, motion, notices and stops for a screen reader. It is given values and a time, and knows no app, no file, no clock and no host.
+Package { name: "man", version: "0.0.1", src: ".", caps: [] }
