@@ -25,9 +25,14 @@ pub struct List {
     all: u64 = 0
     /// What the rows are the answer to, as the app counts such things.
     question: Option<u64> = Option.None
+    /// The head the window's first row stands under, when that is further up than the window, and its number.
+    over: Option<Row> = Option.None
+    over_at: u64 = 0
     /// The rows being given, until `set` takes them.
     next: Vec<Row>
     next_opens: std.bytes.Bytes
+    next_over: Option<Row> = Option.None
+    next_over_at: u64 = 0
     /// How tall a row is taken to be until it comes: the mean of those that have.
     guess: f64 = 60.0
     met: u64 = 0
@@ -48,10 +53,10 @@ pub struct List {
     aside: Spring
 }
 
-/// The rows of the window that are in view, `from` up to `end`, by their place in it. `head` is the one that stays at the top, when it
-/// isn't in its own place, and `foot` how far down it reaches: the rows are cut there. `hole` is whether some in view haven't come.
+/// The rows of the window that are in view, `from` up to `end`, by their place in it. `head` is the row that stays at the top, when it
+/// isn't in its own place, which may be out of the window, and `foot` how far down it reaches: the rows are cut there. `hole` is whether some in view haven't come.
 @derive(Copy)
-pub struct Shown { from: u64, end: u64, head: Option<u64>, foot: f64, hole: bool }
+pub struct Shown { from: u64, end: u64, head: Option<Row>, foot: f64, hole: bool }
 
 pub fn List.new(view: f64) -> List { List { rows: [], opens: std.bytes.Bytes.new(), next: [], next_opens: std.bytes.Bytes.new(), tops: [0.0], scroll: Scroll { view }, opening: std.bytes.Bytes.new(), aside: Spring { duration: 0.3, ..Spring.still(0.0) } } }
 
@@ -98,6 +103,13 @@ pub fn List.add(mut s: List, id: Id, tall: f32, opens: [u8], head: bool = false)
     s.next_opens.push_bytes(opens)
 }
 
+/// The head that the first of the rows being added stands under, by its number, when it isn't one of them: it stays at the top as they pass.
+pub fn List.under_head(mut s: List, number: u64, id: Id, tall: f32, opens: [u8]) {
+    s.next_over = .Some(Row { id, tall, head: true, at: s.next_opens.len().to_u32(), len: opens.len().to_u32() })
+    s.next_over_at = number
+    s.next_opens.push_bytes(opens)
+}
+
 /// The window is the rows just added, from number `first` of `all`. Say so in every frame: the same as before is no work. They answer
 /// `question`, any number that is another for another search or filter; the answer to a new one is shown from its top. Else the row under a
 /// finger stays where it stands; or the first in view that is still there; and if none is, the same number is at the top. The room the lists
@@ -106,13 +118,15 @@ pub fn List.set(mut s: List, question: u64, first: u64, all: u64, t: f64) {
     let rows = std.mem.take<Vec<Row>>(mut s.next)
     let opens = std.mem.take<std.bytes.Bytes>(mut s.next_opens)
     let anew = s.question is .Some(q) && q != question
-    if anew || s.question is .None || s.first != first || s.all != std.num.max<u64>(all, first + rows.len()) || s.rows != rows || s.opens.view_of() != opens.view_of() {
+    if anew || s.question is .None || s.first != first || s.all != std.num.max<u64>(all, first + rows.len()) || s.rows != rows || s.over != s.next_over || s.over_at != s.next_over_at || s.opens.view_of() != opens.view_of() {
         if anew {
             s.hold = .None
             s.held = .None
             // where a screen reader goes then is the screen's to say, as with an empty list
             s.focus = .None
         }
+        s.over = s.next_over
+        s.over_at = s.next_over_at
         s.take(first, all, rows, opens.view_of(), t)
         if anew { s.scroll.to(0.0) }
         s.question = .Some(question)
@@ -121,6 +135,8 @@ pub fn List.set(mut s: List, question: u64, first: u64, all: u64, t: f64) {
     opens.clear()
     s.next = move rows
     s.next_opens = move opens
+    s.next_over = .None
+    s.next_over_at = 0
 }
 
 fn List.take(mut s: List, first: u64, all: u64, rows: [Row], opens: [u8], t: f64) {
@@ -271,15 +287,16 @@ pub fn List.shown(s: List) -> Shown {
     let last = std.num.min<u64>(s.at(x + s.scroll.view), end - 1) - s.first
     let i = from
     while i > 0 && !s.rows[i].head { i -= 1 }
-    if !s.rows[i].head || s.stands(i) >= 0.0 { return Shown { from, end: last + 1, head: .None, foot: 0.0, hole } }
+    let head: Option<Row> = if !s.rows[i].head { if x >= s.above() { s.over } else { .None } } else if s.stands(i) < 0.0 { .Some(s.rows[i]) } else { .None }
+    let .Some(h) = head else { return Shown { from, end: last + 1, head, foot: 0.0, hole } }
     // the next head pushes it out
-    let foot = s.rows[i].tall.to_f64()
+    let foot = h.tall.to_f64()
     let k = i + 1
     while k < n && s.stands(k) < foot {
         if s.rows[k].head { foot = s.stands(k) }
         k += 1
     }
-    Shown { from, end: last + 1, head: .Some(i), foot, hole }
+    Shown { from, end: last + 1, head, foot, hole }
 }
 
 /// How far down the view row `i` of the window stands. The head that stays stands at `foot` less its height.
@@ -298,7 +315,7 @@ pub fn List.reveal(mut s: List, id: Id) {
     let .Some(i) = s.find(id) else { return }
     let k = i
     while k > 0 && !s.rows[k].head { k -= 1 }
-    let over = if k < i && s.rows[k].head { s.rows[k].tall.to_f64() } else { 0.0 }
+    let over = if s.rows[k].head { if k < i { s.rows[k].tall.to_f64() } else { 0.0 } } else if s.over is .Some(h) { h.tall.to_f64() } else { 0.0 }
     let top = s.above() + s.tops[i] - over
     let foot = s.above() + s.tops[i + 1] - s.scroll.view
     if top < s.scroll.x || foot > top { s.scroll.to(top) } else if foot > s.scroll.x { s.scroll.to(foot) }

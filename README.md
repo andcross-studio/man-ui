@@ -15,7 +15,7 @@ It is plain Blood with no dependencies. It asks for no capability: no files, no 
 |---|---|
 | **A list** of any length that holds only a window of its rows. The rest stand at a guessed height; when they come, nothing in view moves | `list.blood` |
 | **Rows known by an id of yours,** never by their number, so a tap means the row it landed on though others come and go under the finger | `list.blood` |
-| **Headings that stay** at the top until the next pushes them off, while they are in the window the list holds (see below) | `list.blood` |
+| **Headings that stay** at the top until the next pushes them off, however long their section | `list.blood` |
 | **It says which rows it wants,** ahead of a throw. The same rows given again are no work, so an app at rest can sleep | `list.blood` |
 | **A finger and a wheel:** scroll, throw, bounce, tap, and one row at a time drawn aside to show what is behind it | `list_touch.blood` |
 | **Stops for a screen reader:** a lasting number for each row, its place, its box, what comes next, and where focus goes when a row is taken away | `stops.blood` |
@@ -62,7 +62,7 @@ with no window, and prints the stops in view. [Inter](https://github.com/rsms/in
 ## Add it to your project
 
 ```sh
-blood pkg add github:andcross-studio/man-ui@v0.0.1 --name man
+blood pkg add github:andcross-studio/man-ui@v0.0.2 --name man
 ```
 
 ## In short
@@ -74,6 +74,7 @@ let l = man.List.new(view_height)
 l.scroll.step(t)
 let (from, end) = l.wants()
 for i in from..end { l.add(id_of(i), height_of(i), what_it_opens(i), is_heading(i)) }   // those there are
+if first_row_has_its_heading_further_up { l.under_head(its_number, its_id, its_height, what_it_opens) }
 l.set(question, from, how_many, t)      // another question, such as a new search, is shown from its top
 let at = l.shown()
 for i in at.from..at.end { /* draw l.rows[i], l.stands(i) points down */ }
@@ -91,7 +92,7 @@ if l.up(x, y, t, false) == .Tap { open(l.opening) }
   prints them.
 - **Never measured on a phone,** and no claim is made about speed. A test holds that ten thousand rows take no memory in a frame.
 - **The window has never been opened by this repository's tests.** They build the example on Linux and on a Mac, and draw one picture with `--picture`. Nobody has used it on a Mac by hand.
-- **A heading is held only while its own row is in the list's window.** In a group longer than that, it's gone from the top until you scroll back to it.
+- **A heading that stays at the top isn't yet a full stop for a screen reader** while its own row is out of the window: `come_to` takes it, but `by_stop` doesn't find it, so you have to offer it yourself. The example doesn't.
 - Rows close up at once when one is removed; they don't slide.
 - The scroll bar can't be dragged. Rows aren't mirrored for right-to-left languages.
 - A throw has no top speed. In a test in simulated time (`list_tests.blood`), ten thousand rows are flicked again and again by a finger that moves 50 points a frame, caught and thrown back, with the rows coming up to ten frames late, and none in

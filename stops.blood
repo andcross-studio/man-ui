@@ -30,6 +30,9 @@ pub fn List.by_stop(s: List, list: u64, stop: u64) -> Option<u64> {
     .None
 }
 
+/// Whether that is the head over the window's first row, out of the window itself. It is a stop too, seen from `foot` less its height.
+pub fn List.is_over(s: List, id: Id) -> bool { if s.over is .Some(h) { h.id == id } else { false } }
+
 /// Row `i`'s place among them all, from 1, and how many there are.
 pub fn List.rank(s: List, i: u64) -> (u64, u64) { (s.first + i + 1, s.all) }
 
@@ -40,7 +43,7 @@ pub fn List.pane(s: List) -> f64 { s.above() - s.scroll.x }
 pub fn List.box(s: List, i: u64) -> (f64, f64) {
     let tall = s.rows[i].tall.to_f64()
     let at = s.shown()
-    (if at.head == .Some(i) { at.foot - tall - s.pane() } else { s.tops[i] }, tall)
+    (if at.head is .Some(h) && h.id == s.rows[i].id { at.foot - tall - s.pane() } else { s.tops[i] }, tall)
 }
 
 /// The row next to row `i`, or, with `head`, the nearest that way that heads a section.
@@ -64,6 +67,12 @@ pub fn List.next(s: List, way: Way, head: bool = false) -> Next {
 /// The screen reader has come to a row, which is brought in to show whole; or, with none, has left the list.
 pub fn List.come_to(mut s: List, id: Option<Id>) {
     s.focus = id
+    // the head that stays may be out of the window: its rows are then to come
+    if id is .Some(k) && s.is_over(k) {
+        s.focus_at = s.over_at
+        s.toward(s.over_at)
+        return
+    }
     s.place_focus()
     if id is .Some(k) { s.reveal(k) }
 }

@@ -74,7 +74,7 @@ test "scrolling, and a better guess of what is above, change no row's number and
     for i in 0..60u64 {
         assert List.stop(4, l.rows[i].id) == was[i].0
         // but for the head that stays, whose box is where it's seen
-        if at.head == .Some(i) { assert std.f64.abs(l.box(i).0 + l.pane() - (at.foot - l.rows[i].tall.to_f64())) < 0.001 } else { assert l.box(i).0 == was[i].1 }
+        if at.head is .Some(h) && h.id == l.rows[i].id { assert std.f64.abs(l.box(i).0 + l.pane() - (at.foot - l.rows[i].tall.to_f64())) < 0.001 } else { assert l.box(i).0 == was[i].1 }
         assert l.by_stop(4, was[i].0) == .Some(i)
     }
     // the same row in another list is another stop, and no stop is 0 or over 56 bits

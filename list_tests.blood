@@ -15,7 +15,17 @@ fn give(s: Store, mut l: List, from: u64, end: u64, t: f64, question: u64 = 1) {
         // two in three open the same place
         l.add(name_of(s.rows[i].0), s.rows[i].1, [9u8, (s.rows[i].0 % 3).to_u8()], s.rows[i].2)
     }
+    if head_over(s, std.num.min<u64>(from, s.rows.len())) is .Some(k) { l.under_head(k, name_of(s.rows[k].0), s.rows[k].1, [9u8, (s.rows[k].0 % 3).to_u8()]) }
     l.set(question, std.num.min<u64>(from, s.rows.len()), s.rows.len(), t)
+}
+
+/// The number of the head row `i` stands under, if it stands under one and isn't one itself.
+fn head_over(s: Store, i: u64) -> Option<u64> {
+    if i >= s.rows.len() || s.rows[i].2 { return .None }
+    let k = i
+    while k > 0 { k -= 1
+        if s.rows[k].2 { return .Some(k) } }
+    .None
 }
 
 /// All of them at once.
@@ -35,11 +45,11 @@ fn id_of(l: List, i: u64) -> u32 { l.rows[i].id.lo.to_u32() }
 /// Checks what is said to be in view against every row of the window, one by one.
 fn right(l: List) -> bool {
     let at = l.shown()
-    let head: Option<u64> = .None
+    let head: Option<Row> = if l.rows.len() > 0 && !l.rows[0].head && l.scroll.x >= l.above() { l.over } else { .None }
     for i in 0..l.rows.len() {
         let y = l.stands(i)
         if y + l.rows[i].tall.to_f64() > 0.001 && y < l.scroll.view - 0.001 && (i < at.from || i >= at.end) { return false }
-        if l.rows[i].head && y < 0.0 { head = .Some(i) }
+        if l.rows[i].head && y < 0.0 { head = .Some(l.rows[i]) }
     }
     if at.end == 0 { return true }
     at.head == head && at.end - at.from <= 34
@@ -337,11 +347,56 @@ test "the head that stays is pushed off by the next, and a finger on it is on it
     // the second head starts at 940
     for (x, foot) in [(500.0f64, 40.0f64), (900.0, 40.0), (920.0, 20.0)] {
         l.scroll.to(x)
-        assert l.shown().head == .Some(0) && l.shown().foot == foot
+        assert l.shown().head == .Some(l.rows[0]) && l.shown().foot == foot
         assert l.under(foot - 1.0) == .Some(0) && l.under(foot + 1.0) != .Some(0)
     }
     l.scroll.to(940.0)
     assert l.shown().head is .None && l.under(1.0) == .Some(10)
+}
+
+test "a head stays through a section far longer than the window, is tapped and gone to there, and can't be drawn aside" (seed: u64, mut r: std.Tape) {
+    let every = 40 + r.pick(60)
+    let s = Store { rows: [(i.to_u32() + 1, 40.0 + (i * 37 % 50).to_f32(), i % every == 0) for i in 0..300u64] }
+    let l = List.new(600.0)
+    l.wide = 300.0
+    l.behind = 80.0
+    give(s, mut l, 0, 40, 0.0)
+    let t = 1.0
+    for _ in 0..30u64 {
+        l.scroll.to(r.pick(l.scroll.max.to_u64() + 1).to_f64())
+        for _ in 0..4u64 { let w = l.wants()
+            give(s, mut l, w.0, w.1, t) }
+        // the rows may be shorter than was guessed, and the list then comes back to its end
+        while l.scroll.moving() { t += FRAME
+            l.scroll.step(t) }
+        let at = l.shown()
+        assert !at.hole && right(l)
+        // against the whole list and not the window: whose section the first row in view is in
+        let first = l.first + at.from
+        let k: Option<u64> = if s.rows[first].2 { .Some(first) } else { head_over(s, first) }
+        let .Some(n) = k else { continue }
+        if n == first && l.stands(at.from) >= 0.0 {
+            assert at.head is .None
+            continue
+        }
+        let .Some(h) = at.head else {
+            assert false
+            return
+        }
+        assert h.id == name_of(s.rows[n].0) && at.foot > 0.0 && at.foot <= h.tall.to_f64()
+        l.down(200.0, at.foot * 0.5, t)
+        assert l.up(200.0, at.foot * 0.5, t + 0.05, false) == .Tap && l.held == .Some(h.id) && l.opening.view_of() == [9u8, (s.rows[n].0 % 3).to_u8()]
+        l.down(200.0, at.foot * 0.5, t)
+        for j in 1..11u64 { l.drag(200.0 - 19.0 * j.to_f64(), at.foot * 0.5, t + 0.02 * j.to_f64()) }
+        assert l.up(10.0, at.foot * 0.5, t + 0.3, false) == .Nothing && l.swept is .None
+        // a screen reader goes to it, and it comes
+        l.come_to(.Some(h.id))
+        for _ in 0..4u64 { let w = l.wants()
+            give(s, mut l, w.0, w.1, t) }
+        assert l.focus == .Some(h.id) && l.find(h.id) is .Some(i) && l.first + i == n && l.focus_at == n
+        l.come_to(.None)
+        t += 1.0
+    }
 }
 
 test "a row brought in shows whole, clear of its head" (seed: u64, mut r: std.Tape) {
@@ -508,4 +563,46 @@ test "whichever way a finger wanders, a list scrolls or a row is drawn aside, ne
         l.scroll.step(t)
     }
     assert !l.awake(t) && (l.aside.to == 0.0 || l.aside.to == 0.0 - l.behind)
+}
+
+/// `l` caught at `x` and `t`, still coasting at `v`.
+priv fn coasting(mut l: List, x: f64, v: f64, t: f64) { l.scroll = Scroll { x, v, glide: .Coast { x, v, t0: t }, ..l.scroll } }
+
+test "a tap on a list that still creeps is a tap on the row under it; on one that is seen to move it only stops it" {
+    let l = whole(Store { rows: [(i.to_u32() + 1, 60.0f32, false) for i in 0..100u64] })
+    for way in [1.0f64, 0.0 - 1.0] {
+        coasting(mut l, 1500.25, 9.0 * way, 1.0)
+        let row = l.under(130.0)
+        l.down(100.0, 130.0, 1.0)
+        // it stands from the landing on, so the row doesn't slide on under the finger
+        l.scroll.step(1.05)
+        assert !l.scroll.moving() && l.scroll.x == 1500.25 && l.under(130.0) == row
+        assert l.up(100.0, 130.0, 1.06, false) == .Tap && row is .Some(i) && l.held == .Some(l.rows[i].id)
+        coasting(mut l, 1500.25, 11.0 * way, 2.0)
+        l.down(100.0, 130.0, 2.0)
+        assert l.up(100.0, 130.0, 2.06, false) == .Nothing && l.scroll.x == 1500.25
+    }
+    // slow as it was, a press that goes somewhere is a scroll
+    coasting(mut l, 1500.0, 9.0, 3.0)
+    l.down(100.0, 130.0, 3.0)
+    for k in 1..6 { l.drag(100.0, 130.0 - k.to_f64() * 12.0, 3.0 + k.to_f64() * 0.01) }
+    assert l.hold is .Scrolling && l.scroll.x > 1540.0
+    assert l.up(100.0, 70.0, 3.06, false) == .Nothing
+}
+
+test "a finger on a list that is springing back from an end never leaves it past the end" (seed: u64, mut r: std.Tape) {
+    let l = whole(Store { rows: [(i.to_u32() + 1, 60.0f32, false) for i in 0..100u64] })
+    let foot = r.pick(2) == 0
+    let v = 200.0 + r.pick(4000).to_f64()
+    coasting(mut l, if foot { l.scroll.max - 1.0 } else { 1.0 }, if foot { v } else { 0.0 - v }, 1.0)
+    // anywhere on its way out, at its turn, where it is slow, or on its way back
+    let t = 1.0
+    for _ in 0..1 + r.pick(110) {
+        t += FRAME
+        l.scroll.step(t)
+    }
+    l.down(100.0, 130.0, t)
+    let _ = l.up(100.0, 130.0, t + 0.05, false)
+    for k in 0..400 { l.scroll.step(t + 0.05 + k.to_f64() * FRAME) }
+    assert !l.scroll.moving() && l.scroll.x >= 0.0 && l.scroll.x <= l.scroll.max
 }

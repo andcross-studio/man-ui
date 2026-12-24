@@ -38,11 +38,11 @@ fn Paper.box(mut p: Paper, x: f32, y: f32, w: f32, h: f32, rgb: u32, round: f32 
     })
 }
 
-fn Paper.put(mut p: Paper, x: f32, y: f32, w: f32, h: f32, s: str, size: f32, rgb: u32, bold: bool = false, middle: bool = false) {
+fn Paper.put(mut p: Paper, x: f32, y: f32, w: f32, h: f32, s: str, size: f32, rgb: u32, bold: bool = false) {
     if s.len() == 0 { return }
     p.words.push(Words {
         rect: std.simd.f32x4.from_array([x, y, w, h]), clip: std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0]), at: p.text.len().to_u32(), len: s.len().to_u32()
-        size: (size * 16.0).to_u16(), face: if bold { 17 } else { 16 }, align: (if middle { 1 } else { 0 }) | if p.over { 128 } else { 0 }
+        size: (size * 16.0).to_u16(), face: if bold { 17 } else { 16 }, align: if p.over { 128 } else { 0 }
         rgba: [(rgb >> 16).to_u8(), (rgb >> 8 & 255).to_u8(), (rgb & 255).to_u8(), 255], shift: std.simd.f32x2.from_array([0.0, 0.0]), loose: 0.0, fade: 0.0
     })
     p.text.push_str(s)
@@ -50,16 +50,18 @@ fn Paper.put(mut p: Paper, x: f32, y: f32, w: f32, h: f32, s: str, size: f32, rg
 
 // ---------- the postcards. Each is a number, for good, and everything about it is made from that
 
-const WHAT: [str; 11] = ["A yellow kite", "Two boats at anchor", "The bakery at dawn", "A very small horse", "Rain on the square", "The lighthouse stairs", "Plums on a blue plate", "A band in the park", "The last tram home", "Snow, seen from a train", "Somebody else's garden"]
+const WHAT: [str; 11] = ["A yellow kite", "Two boats at anchor", "The bakery at dawn", "A very small horse", "Rain on the square", "The lighthouse stairs", "Plums on a blue plate", "A band in the park", "The last tram home", "Snow, seen from a train", "Somebody else’s garden"]
 const WHO: [str; 7] = ["from Ada", "from Jo and Sam", "not signed", "from next door", "from Uncle Bo", "from the twins", "from Mei"]
 
 const TOP: f64 = 96.0
 const CARDS: u64 = 1
 const UNDO: u64 = 7
 
-fn heads(card: u32) -> bool { card % 25 == 0 }
+const BOX: u32 = 25
+
+fn heads(card: u32) -> bool { card % BOX == 0 }
 fn tall(card: u32) -> f32 { if heads(card) { 36.0 } else if card % 3 == 1 { 72.0 } else { 52.0 } }
-fn title(card: u32) -> str { if heads(card) { "Box ${card / 25 + 1}" } else { WHAT[(card * 7 % 11).to_u64()].clone() } }
+fn title(card: u32) -> str { if heads(card) { "Box ${card / BOX + 1}" } else { WHAT[(card * 7 % 11).to_u64()].clone() } }
 
 pub struct App {
     cards: Vec<u32>
@@ -87,6 +89,10 @@ fn App.feed(mut a: App, t: f64) {
         let card = a.cards[i]
         a.list.add(man.Id { hi: 0, lo: card.to_u64() + 1 }, tall(card), b"", heads(card))
     }
+    // the box the first of them is in, if that is further up
+    let k = first
+    while k > 0 && k < a.cards.len() && !heads(a.cards[k]) { k -= 1 }
+    if k < first && heads(a.cards[k]) { a.list.under_head(k, man.Id { hi: 0, lo: a.cards[k].to_u64() + 1 }, tall(a.cards[k]), b"") }
     a.list.set(1, first, a.cards.len(), t)
 }
 
@@ -132,14 +138,14 @@ fn App.draw(mut a: App, t: f64) {
     p.box(0.0, 0.0, w, h, 0xFBFAF7)
     let at = a.list.shown()
     for i in at.from..at.end {
-        if at.head == .Some(i) { continue }
+        if at.head is .Some(q) && q.id == a.list.rows[i].id { continue }
         let card = (a.list.rows[i].id.lo - 1).to_u32()
         let y = (TOP + a.list.stands(i)).to_f32()
         let x = a.list.shifted(i, t).to_f32()
         if heads(card) { p.put(20.0, y + 6.0, w - 40.0, 30.0, title(card), 13.0, 0x6B6459, true) } else {
             if x < 0.0 {
                 p.box(w + x, y, 0.0 - x, tall(card), 0xB3402E)
-                p.put(w + x, y, 0.0 - x, tall(card), "Remove", 15.0, 0xFFFFFF, true, true)
+                p.put(w + x + 19.0, y + tall(card) * 0.5 - 9.5, 77.0, 22.0, "Remove", 15.0, 0xFFFFFF, true)
             }
             p.put(20.0 + x, y + 9.0, w - 60.0, 30.0, title(card), 17.0, 0x24211C)
             if card % 3 == 1 { p.put(20.0 + x, y + 38.0, w - 60.0, 22.0, WHO[(card % 7).to_u64()], 14.0, 0x6B6459) }
@@ -155,20 +161,19 @@ fn App.draw(mut a: App, t: f64) {
     p.over = true
     p.box(0.0, 0.0, w, TOP.to_f32(), 0xFBFAF7)
     p.put(20.0, 40.0, w - 40.0, 46.0, "Postcards", 28.0, 0x24211C, true)
-    if at.head is .Some(i) {
+    if at.head is .Some(q) {
         let y = (TOP + at.foot).to_f32() - 36.0
         // cut at the title's foot as the next one pushes it out
         let cut = std.f32.max(y, TOP.to_f32())
         p.box(0.0, cut, w, y + 36.0 - cut, 0xF1EDE4)
-        if y + 14.0 > TOP.to_f32() { p.put(20.0, y + 3.0, w - 40.0, 30.0, title((a.list.rows[i].id.lo - 1).to_u32()), 13.0, 0x6B6459, true) }
-        p.box(0.0, 0.0, w, 0.0, 0xFBFAF7)
+        if y + 14.0 > TOP.to_f32() { p.put(20.0, y + 3.0, w - 40.0, 30.0, title((q.id.lo - 1).to_u32()), 13.0, 0x6B6459, true) }
     }
     let show = a.notice.shown(t).to_f32()
     if show > 0.0 {
         let down = (1.0 - show) * 90.0
         p.box(16.0, h - 72.0 + down, w - 32.0, 56.0, 0x24211C, 14.0)
-        p.put(34.0, h - 66.0 + down, w - 180.0, 44.0, "Removed", 16.0, 0xFBFAF7)
-        p.put(w - 112.0, h - 66.0 + down, 88.0, 44.0, "Undo", 16.0, 0xF2C14E, true, true)
+        p.put(34.0, h - 54.0 + down, w - 180.0, 24.0, "Removed", 16.0, 0xFBFAF7)
+        p.put(w - 88.0, h - 54.0 + down, 64.0, 24.0, "Undo", 16.0, 0xF2C14E, true)
     }
     a.paper = move p
 }
