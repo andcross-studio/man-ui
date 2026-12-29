@@ -1,5 +1,7 @@
 # Man UI
 
+[![BloodPkg](https://bloodpkg.org/badge/andcross-studio/man-ui.svg)](https://bloodpkg.org/pkg/andcross-studio/man-ui/)
+
 ![Man UI: how a list behaves, written in the Blood programming language. Ten thousand rows, one swiped away, and only a window of them is held.](art/man-ui.png)
 
 Lists, motion and stops for a screen reader. Written in [Blood](https://blood-lang.org), for apps written in Blood. (Nothing to do with the React library called man-ui.) It decides how things behave under a finger, a wheel, keys or a screen
