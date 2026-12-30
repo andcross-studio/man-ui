@@ -22,7 +22,7 @@ It is plain Blood with no dependencies. It asks for no capability: no files, no 
 | **A notice** with a button, such as Undo: one at a time, longer when it has to be heard, never gone from under a finger | `notice.blood` |
 | **Motion** as a function of time: springs, throws, scrolling with a rubber band | `motion.blood` |
 
-Each has tests, most with random fingers: `blood test`.
+Each has tests, most with random fingers. **Run `./test.sh` before you merge:** it runs them all, then builds and draws the example below, for which it needs what that lists. `./test.sh quick` leaves the example out.
 
 ## Try it
 
