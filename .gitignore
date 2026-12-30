@@ -3,3 +3,4 @@ build/
 /blood/
 wgpu/
 *.zip
+/example/man/
