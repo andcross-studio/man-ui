@@ -30,7 +30,7 @@ Each has tests, most with random fingers: `blood test`.
 will do for your own app.
 
 ```sh
-git clone https://github.com/andcross-studio/man-ui && cd man-ui
+git clone https://github.com/future-church-company/man-ui && cd man-ui
 git clone --depth 1 --branch v0.0.20 https://github.com/anomalyco/blood      # for its renderer
 ```
 
@@ -62,7 +62,7 @@ with no window, and prints the stops in view. [Inter](https://github.com/rsms/in
 ## Add it to your project
 
 ```sh
-blood pkg add github:andcross-studio/man-ui@v0.0.2 --name man
+blood pkg add github:future-church-company/man-ui@v0.0.2 --name man
 ```
 
 ## In short
